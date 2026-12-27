@@ -10,7 +10,8 @@ defmodule HonuTest.Book do
   schema "books" do
     field :title, :string
 
-    has_many_attached(:pages, BookAttachment, preload_order: [asc: :page_number])
+    has_one_attached :cover, BookAttachment, where: [page_number: 1]
+    has_many_attached :pages, BookAttachment, preload_order: [asc: :page_number]
 
     timestamps()
   end

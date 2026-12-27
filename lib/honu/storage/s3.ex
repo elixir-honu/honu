@@ -1,15 +1,16 @@
 defmodule Honu.Storage.S3 do
-  require Logger
-
   alias Honu.Attachments.Blob
   alias Honu.Storage
 
   @behaviour Storage
 
+  # Check the SDK calls at compile time whenever the optional dependency is installed.
+  unless Code.ensure_loaded?(AWS.S3) do
+    @compile {:no_warn_undefined, [AWS.Client, AWS.S3]}
+  end
+
   @impl true
   def delete(blob = %Blob{}, opts \\ []) do
-    ensure_aws_loaded!()
-
     AWS.S3.delete_object(
       client(),
       Storage.config!(:s3_bucket, opts),
@@ -29,8 +30,6 @@ defmodule Honu.Storage.S3 do
 
   @impl true
   def exists?(key, opts) when is_binary(key) do
-    ensure_aws_loaded!()
-
     AWS.S3.get_object(
       client(),
       Storage.config!(:s3_bucket, opts),
@@ -41,11 +40,11 @@ defmodule Honu.Storage.S3 do
 
   @impl true
   def put(blob = %Blob{}, opts \\ []) do
-    ensure_aws_loaded!()
+    client = client()
     {:ok, contents} = Honu.Upload.contents(blob.path)
 
     AWS.S3.put_object(
-      client(),
+      client,
       Storage.config!(:s3_bucket, opts),
       path_for(blob.key, opts),
       %{"Body" => contents, "ContentMD5" => content_md5(blob), "ContentType" => blob.content_type}
@@ -55,8 +54,6 @@ defmodule Honu.Storage.S3 do
 
   @impl true
   def read(blob = %Blob{}, opts \\ []) do
-    ensure_aws_loaded!()
-
     AWS.S3.get_object(
       client(),
       Storage.config!(:s3_bucket, opts),
@@ -66,6 +63,14 @@ defmodule Honu.Storage.S3 do
   end
 
   def client do
+    unless Code.ensure_loaded?(AWS.S3) do
+      raise """
+      Could not find aws dependency.
+      Please add :aws to your dependencies:
+          {:aws, "~> 1.0"}
+      """
+    end
+
     case Storage.config(:s3_client) do
       {:ok, module} ->
         module.client()
@@ -137,17 +142,5 @@ defmodule Honu.Storage.S3 do
     blob.checksum
     |> Base.decode16!(case: :lower)
     |> Base.encode64()
-  end
-
-  defp ensure_aws_loaded!() do
-    unless Code.ensure_loaded?(AWS) do
-      Logger.error("""
-      Could not find aws dependency.
-      Please add :aws to your dependencies:
-          {:aws, "~> 0.11"}
-      """)
-
-      raise "missing aws dependency"
-    end
   end
 end

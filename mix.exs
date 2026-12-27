@@ -8,8 +8,7 @@ defmodule Honu.MixProject do
     [
       app: :honu,
       version: @version,
-      elixir: "~> 1.12",
-      build_embedded: Mix.env() == :prod,
+      elixir: "~> 1.16",
       start_permanent: Mix.env() == :prod,
       description: description(),
       package: package(),
@@ -24,7 +23,7 @@ defmodule Honu.MixProject do
   # Run "mix help compile.app" to learn about applications.
   def application do
     [
-      extra_applications: [:logger],
+      extra_applications: [:logger, :crypto],
       mod: {Honu.Application, []}
     ]
   end
@@ -32,15 +31,15 @@ defmodule Honu.MixProject do
   # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      {:ecto, "~> 3.0"},
+      {:ecto, "~> 3.15"},
       # Web
-      {:plug, "~> 1.12"},
+      {:plug, "~> 1.19"},
       # Storage
-      {:aws, "~> 0.11", optional: true},
+      {:aws, "~> 1.0", optional: true},
       # Test / doc
-      {:ex_doc, "~> 0.25", only: :dev, runtime: false},
-      {:ecto_sql, "~> 3.0", only: :test},
-      {:postgrex, ">= 0.0.0", only: :test}
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false},
+      {:ecto_sql, "~> 3.15", only: :test},
+      {:postgrex, "~> 0.23.1", only: :test}
     ]
   end
 

@@ -40,19 +40,8 @@ defmodule Honu.Migration do
           references(:honu_blobs, column: :id, type: :binary_id, on_delete: :delete_all)
         )
 
-        case module.__schema__(:type, :id) do
-          :id ->
-            add(:record_id, references(record_table, column: :id, on_delete: :delete_all))
-
-          :binary_id ->
-            add(
-              :record_id,
-              references(record_table, column: :id, type: :binary_id, on_delete: :delete_all)
-            )
-
-          pk ->
-            raise "Primary key #{pk} not supported."
-        end
+        reference_opts = Honu.Migration.record_reference_options(module.__schema__(:type, :id))
+        add :record_id, references(record_table, reference_opts)
 
         timestamps(opts)
       end
@@ -60,4 +49,12 @@ defmodule Honu.Migration do
       create(unique_index(table_name, [:name, :record_id, :blob_id]))
     end
   end
+
+  @doc false
+  def record_reference_options(:id), do: [column: :id, on_delete: :delete_all]
+
+  def record_reference_options(:binary_id),
+    do: [column: :id, type: :binary_id, on_delete: :delete_all]
+
+  def record_reference_options(type), do: raise("Primary key #{type} not supported.")
 end

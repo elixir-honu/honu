@@ -1,122 +1,60 @@
 defmodule HonuTest.SchemaFixtures do
   alias Honu.Attachments
   alias HonuTest.Book
-  alias HonuTest.User
   alias HonuTest.Repo
+  alias HonuTest.User
+
+  @image "test/support/images/elixir.png"
+
+  def book_attributes(attrs \\ %{}) do
+    Enum.into(attrs, %{
+      "title" => "Book",
+      "pages" => %{
+        "0" => %{"file" => @image, "page_number" => 1},
+        "1" => %{"file" => @image, "page_number" => 2}
+      }
+    })
+  end
 
   def book_fixture(attrs \\ %{}) do
-    {:ok, book} =
-      attrs
-      |> Enum.into(%{
-        "title" => "title",
-        "pages" => %{
-          "0" => %{
-            "file" => "test/support/images/elixir.png",
-            "page_number" => 1
-          },
-          "1" => %{
-            "file" => "test/support/images/elixir.png",
-            "page_number" => 2
-          }
-        }
-      })
-      |> create_record_with_attachments(Book)
-
-    book
+    insert_with_attachments!(Book, book_attributes(attrs))
   end
 
-  def user_fixture() do
-    {:ok, user} = create_record(%{"username" => "username"}, User)
-    user
+  def user_attributes(attrs \\ %{}) do
+    Enum.into(attrs, %{"username" => "user-#{System.unique_integer([:positive])}"})
   end
 
-  def user_fixture([:avatar]), do: user_fixture(%{}, [:avatar])
-  def user_fixture([:documents]), do: user_fixture(%{}, [:documents])
-  def user_fixture([:avatar, :documents]), do: user_fixture(%{}, [:avatar, :documents])
-
-  def user_fixture(attrs) do
-    {:ok, user} =
-      attrs
-      |> Enum.into(%{"username" => "username"})
-      |> create_record(User)
-
-    user
+  def user_fixture(attrs \\ %{}) do
+    insert_with_attachments!(User, user_attributes(attrs))
   end
 
-  def user_fixture(attrs, [:avatar]) do
-    {:ok, user} =
-      attrs
-      |> Enum.into(%{
-        "username" => "username",
-        "avatar" => %{"file" => "test/support/images/elixir.png"}
-      })
-      |> create_record_with_attachments(User)
-
-    user
+  def user_with_attachments_fixture(attrs \\ %{}) do
+    attrs
+    |> Enum.into(%{
+      "avatar" => %{"file" => @image},
+      "documents" => [%{"file" => @image}, %{"file" => @image}]
+    })
+    |> user_fixture()
   end
 
-  def user_fixture(attrs, [:documents]) do
-    {:ok, user} =
-      attrs
-      |> Enum.into(%{
-        "username" => "username",
-        "documents" => [
-          %{"file" => "test/support/images/elixir.png"},
-          %{"file" => "test/support/images/elixir.png"}
-        ]
-      })
-      |> create_record_with_attachments(User)
-
-    user
+  # Simulate a later request without fetching the same book and blobs again.
+  def without_upload_paths(%Book{} = book) do
+    update_in(book, [Access.key!(:pages), Access.all(), Access.key!(:blob)], fn blob ->
+      Ecto.reset_fields(blob, [:path])
+    end)
   end
 
-  def user_fixture(attrs, [:avatar, :documents]) do
-    {:ok, user} =
-      attrs
-      |> Enum.into(%{
-        "username" => "username",
-        "avatar" => %{"file" => "test/support/images/elixir.png"},
-        "documents" => [
-          %{"file" => "test/support/images/elixir.png"},
-          %{"file" => "test/support/images/elixir.png"}
-        ]
-      })
-      |> create_record_with_attachments(User)
+  defp insert_with_attachments!(schema, attrs) do
+    names = Attachments.attachments_names(attrs, schema.attachments())
 
-    user
-  end
+    {:ok, %{record: record}} =
+      Attachments.create_record_with_attachment(
+        {struct!(schema), &schema.changeset_with_attachments/2},
+        attrs,
+        names
+      )
+      |> Repo.transact()
 
-  # defp create_record(module), do: create_record(%{}, module)
-  defp create_record(attrs, module) do
-    module.__struct__()
-    |> module.changeset(attrs)
-    |> Repo.insert()
-  end
-
-  defp create_record_with_attachments(attrs, module) do
-    case Attachments.attachments_names(attrs, module.attachments()) do
-      [] ->
-        create_record(attrs, module)
-
-      attn ->
-        Attachments.create_record_with_attachment(
-          {module.__struct__(), &module.changeset_with_attachments/2},
-          attrs,
-          attn
-        )
-        |> Repo.transaction()
-        |> case do
-          {:ok, %{record: record}} ->
-            record =
-              Enum.reduce(module.attachments(), record, fn att, acc ->
-                Repo.preload(acc, [{att, :blob}], force: true)
-              end)
-
-            {:ok, record}
-
-          {:error, :record, %Ecto.Changeset{} = changeset, _} ->
-            {:error, changeset}
-        end
-    end
+    record
   end
 end

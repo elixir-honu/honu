@@ -2,7 +2,7 @@
 
 [![Hex.pm](https://img.shields.io/hexpm/v/honu)](https://hex.pm/packages/honu) [![Documentation](https://img.shields.io/badge/documentation-gray)](https://hexdocs.pm/honu/)
 
-https://en.wikipedia.org/wiki/Green_sea_turtle#Taxonomy
+https://en.wikipedia.org/wiki/Green_sea_turtle#Etymology
 
 **A WIP file upload and attachment library for Ecto**
 

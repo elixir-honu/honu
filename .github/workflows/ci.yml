@@ -2,24 +2,34 @@ name: CI
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [main]
   pull_request:
-    branches: [ "main" ]
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   mix_test:
-    name: mix test (OTP ${{matrix.otp}} | Elixir ${{matrix.elixir}})
-
+    name: Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Minimum supported Elixir, then the three latest release series.
+          # Elixir 1.18 supports OTP through 27, and 1.19 through 28.
+          - {elixir: '1.16', otp: '26'}
+          - {elixir: '1.18', otp: '27'}
+          - {elixir: '1.19', otp: '28'}
+          - {elixir: '1.20', otp: '28'}
+          - {elixir: '1.20', otp: '29', format: true}
     env:
       MIX_ENV: test
-      CI: true
 
     services:
       db:
-        image: postgres:14
+        image: postgres:17
         ports: ['5432:5432']
         env:
           POSTGRES_PASSWORD: postgres
@@ -29,57 +39,25 @@ jobs:
           --health-timeout 5s
           --health-retries 5
 
-    strategy:
-      matrix:
-        otp: ['23.3.4.18', '24.3.4.11', '25.3.1']
-        elixir: ['1.12.3', '1.13.4', '1.14.4']
-        include:
-          - otp: 22.3.4.26
-            elixir: 1.12.3
-
-          - otp: 25.3.1
-            elixir: 1.14.4
-            lint: true
-
-        exclude:
-          - otp: 25.3.1
-            elixir: 1.12.3
-
-    runs-on: ubuntu-20.04
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v3
-
-      - name: Set up Elixir
-        uses: erlef/setup-beam@v1
+      - uses: actions/checkout@v7
+      - uses: erlef/setup-beam@v1
+        id: beam
         with:
-          otp-version: ${{ matrix.otp }}
           elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
 
-      - name: Restore deps and _build cache
-        uses: actions/cache@v3
+      - uses: actions/cache@v6
         with:
           path: |
             deps
             _build
-          key: deps-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}-${{ hashFiles('**/mix.lock') }}
-          restore-keys: |
-            deps-${{ runner.os }}-${{ matrix.otp }}-${{ matrix.elixir }}
+          key: deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
 
-      - name: Install dependencies
-        run: mix deps.get --only test
-
-      - name: Remove compiled application files
-        run: mix clean
-
-      - name: Compiles without warnings
-        run: mix compile --warnings-as-errors
-        if: ${{ matrix.lint }}
-
-      # - name: Check Formatting
-      #   run: mix format --check-formatted
-      #   if: ${{ matrix.lint }}
-
-      - name: Run tests
-        run: mix test
+      - run: mix deps.get --only test --check-locked
+      - name: Compile without the optional S3 dependency
+        run: MIX_ENV=prod mix compile --no-optional-deps --warnings-as-errors
+      - run: mix compile --warnings-as-errors
+      - if: matrix.format
+        run: mix format --check-formatted
+      - run: mix test

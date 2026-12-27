@@ -34,13 +34,13 @@ defmodule Honu.Attachments do
         {:error, _} -> {:error, record}
       end
     end)
-    |> repo.transaction()
+    |> repo.transact()
   end
 
   def compute_checksum_in_chunks(path) do
-    File.stream!(path, [], 5120)
-    |> Enum.reduce(:crypto.hash_init(:md5), fn line, acc ->
-      :crypto.hash_update(acc, line)
+    File.stream!(path, 5120)
+    |> Enum.reduce(:crypto.hash_init(:md5), fn chunk, acc ->
+      :crypto.hash_update(acc, chunk)
     end)
     |> :crypto.hash_final()
     |> Base.encode16(case: :lower)

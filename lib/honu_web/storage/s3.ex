@@ -4,53 +4,29 @@ defmodule HonuWeb.Storage.S3 do
 
   @behaviour Storage
 
+  unless Code.ensure_loaded?(AWS.S3) do
+    @compile {:no_warn_undefined, [AWS.Client, AWS.S3, :aws_signature]}
+  end
+
   @impl true
-  def url(_conn, blob = %Blob{}, opts \\ []) do
-    private_url(blob, opts)
-  end
-
-  #defp public_url(blob, opts) do
-  #end
-
-  defp private_url(blob, opts) do
-    presigned_url(blob, opts)
-  end
-
-  defp presigned_url(blob, _opts) do
+  def url(_conn, %Blob{} = blob, _opts \\ []) do
+    client = Honu.Storage.S3.client()
     metadata = AWS.S3.metadata()
+    host = build_host(client, metadata, [])
+    url = client |> build_uri(host, blob.key) |> to_string()
+    now = NaiveDateTime.utc_now()
 
-    client =
-      Honu.Storage.S3.client()
-      |> Map.put(:service, metadata.signing_name)
-
-    headers = []
-    query = []
-
-    host = build_host(client, metadata, headers)
-    path = blob.key
-
-    url =
-      client
-      |> build_uri(host, path)
-      |> add_query(query, client)
-      |> to_string()
-
-    #headers = AWS.Signature.sign_v4(client, now(), "get", url, headers, "")
-
-    now = now()
     :aws_signature.sign_v4_query_params(
       client.access_key_id,
       client.secret_access_key,
       client.region,
-      client.service,
+      metadata.signing_name,
       {{now.year, now.month, now.day}, {now.hour, now.minute, now.second}},
       "get",
       url,
-      [
-        uri_encode_path: false,
-        body_digest: "UNSIGNED-PAYLOAD",
-        ttl: ttl()
-      ]
+      uri_encode_path: false,
+      body_digest: "UNSIGNED-PAYLOAD",
+      ttl: ttl()
     )
   end
 
@@ -63,12 +39,6 @@ defmodule HonuWeb.Storage.S3 do
 
   # https://github.com/aws-beam/aws-elixir/blob/master/lib/aws/request.ex
 
-  defp now do
-    NaiveDateTime.utc_now()
-    |> NaiveDateTime.truncate(:second)
-  end
-
-  #defp build_host(%AWS.Client{} = client, %AWS.ServiceMetadata{} = metadata, headers) do
   defp build_host(client, metadata, headers) do
     build_options = %{
       region: client.region,
@@ -119,23 +89,8 @@ defmodule HonuWeb.Storage.S3 do
     Enum.join(parts, ".")
   end
 
-  #defp build_uri(%AWS.Client{} = client, host, path) do
   defp build_uri(client, host, path) do
     bucket = Honu.Storage.config!(:s3_bucket)
     URI.merge("#{client.proto}://#{bucket}.#{host}:#{client.port}", path)
-  end
-
-  defp add_query(uri = %URI{}, [], _client) do
-    uri
-  end
-
-  defp add_query(uri = %URI{}, query, client) do
-    querystring = AWS.Client.encode!(client, query, :query)
-
-    if is_binary(uri.query) do
-      %{uri | query: uri.query <> "&" <> querystring}
-    else
-      %{uri | query: querystring}
-    end
   end
 end

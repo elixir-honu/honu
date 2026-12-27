@@ -6,42 +6,33 @@ defmodule HonuTest.DataCase do
 
   use ExUnit.CaseTemplate
 
+  alias Honu.Attachments.Blob
+  alias Honu.Storage.Disk
+  alias HonuTest.Repo
+
   using do
     quote do
       alias HonuTest.Repo
 
-      import Ecto
-      import Ecto.Changeset
-      import Ecto.Query
       import HonuTest.DataCase
     end
   end
 
   setup tags do
-    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(HonuTest.Repo, shared: not tags[:async])
+    pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Repo, shared: not tags[:async])
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
     :ok
   end
 
-  @doc """
-  A helper that checks for the presence of a Blob in the Repo database
-  and in the defined Storage behaviour.
-  """
   def assert_blob(blob) do
-    blob.key
-    |> Honu.Attachments.get_attachment_by_key!(HonuTest.Repo)
-    |> Honu.Storage.config!(:storage).exists?()
-    |> assert()
+    stored = Repo.get!(Blob, blob.id)
+    assert stored.key == blob.key
+    assert is_nil(stored.deleted_at)
+    assert Disk.exists?(stored)
   end
 
-  @doc """
-  A helper that checks the Blob was marked for deletion.
-  """
-  def refute_blob(blob) do
-    blob.key
-    |> Honu.Attachments.get_attachment_by_key!(HonuTest.Repo)
-    |> Map.get(:deleted_at)
-    |> then(&is_nil(&1))
-    |> refute()
+  def assert_marked_for_deletion(blob) do
+    assert %NaiveDateTime{} = Repo.get!(Blob, blob.id).deleted_at
+    assert Disk.exists?(blob)
   end
 end

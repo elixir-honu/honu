@@ -1,0 +1,31 @@
+if Code.ensure_loaded?(Oban.Worker) do
+  defmodule Honu.Tide.Oban do
+    @moduledoc """
+    Optional Oban worker. Schedule one job for all batches using the host's Oban
+    configuration. The repo comes from `Honu.Storage`. Job arguments may specify
+    `batch_size` and `retention_seconds`.
+    """
+
+    use Oban.Worker,
+      max_attempts: 3,
+      unique: [period: :infinity, states: :incomplete, fields: [:worker]]
+
+    alias Honu.Storage
+    alias Honu.Tide
+
+    @impl true
+    def perform(%Oban.Job{args: args}) do
+      opts =
+        Enum.map(args, fn
+          {"batch_size", size} -> {:batch_size, size}
+          {"retention_seconds", seconds} -> {:retention_seconds, seconds}
+          {key, _} -> raise ArgumentError, "unknown Honu.Tide argument #{inspect(key)}"
+        end)
+
+      case Tide.purge_deleted_blobs(Storage.config!(:repo), opts) do
+        {:ok, _count} -> :ok
+        {:error, failure} -> {:error, failure}
+      end
+    end
+  end
+end

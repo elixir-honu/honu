@@ -1,8 +1,5 @@
 ExUnit.start()
 
-# The periodic worker runs outside the SQL sandbox. Tests manage their own files.
-:ok = Supervisor.terminate_child(Honu.Supervisor, Honu.Ocean)
-
 root = Path.join(System.tmp_dir!(), "honu-test-#{Ecto.UUID.generate()}")
 File.mkdir!(root)
 config = Application.fetch_env!(:honu, Honu.Storage)

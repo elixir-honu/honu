@@ -21,16 +21,10 @@ defmodule Honu.Storage.Disk do
 
   @impl true
   def delete(blob = %Blob{}, opts \\ []) do
-    path_for(blob.key, opts)
-    |> File.rm()
-    |> case do
-      :ok ->
-        # TODO: Remove empty dir here?
-        # recursive File.rmdir(String.replace_trailing(path_for(blob.key, opts), blob.key, ""))
-        :ok
-
-      {:error, error} ->
-        {:error, "Could not remove file: #{error}"}
+    case File.rm(path_for(blob.key, opts)) do
+      :ok -> :ok
+      {:error, :enoent} -> :ok
+      {:error, error} -> {:error, "Could not remove file: #{error}"}
     end
   end
 

@@ -6,7 +6,7 @@ attachments = [
 ]
 
 [
-  # Ecto SQL is only installed for tests. Keep migration calls consistent in dev.
+  # Ecto SQL is optional. Keep migration calls consistent without it.
   locals_without_parens: attachments ++ [add: 2, add: 3, alter: 2, create: 1, create: 2],
   export: [locals_without_parens: attachments],
   import_deps: [:ecto, :plug],

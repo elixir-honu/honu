@@ -55,7 +55,7 @@ jobs:
           key: deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.beam.outputs.elixir-version }}-${{ steps.beam.outputs.otp-version }}-${{ hashFiles('mix.lock') }}
 
       - run: mix deps.get --only test --check-locked
-      - name: Compile without the optional S3 dependency
+      - name: Compile without optional dependencies
         run: MIX_ENV=prod mix compile --no-optional-deps --warnings-as-errors
       - run: mix compile --warnings-as-errors
       - if: matrix.format

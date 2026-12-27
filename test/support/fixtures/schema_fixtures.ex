@@ -1,10 +1,19 @@
 defmodule HonuTest.SchemaFixtures do
   alias Honu.Attachments
+  alias Honu.Attachments.Blob
+  alias Honu.Storage.Disk
   alias HonuTest.Book
   alias HonuTest.Repo
   alias HonuTest.User
 
   @image "test/support/images/elixir.png"
+
+  def blob_fixture(attrs \\ %{}) do
+    attrs = Enum.into(attrs, Blob.build(@image))
+    blob = %Blob{} |> Blob.changeset(attrs) |> Repo.insert!()
+    {:ok, blob} = Disk.put(blob)
+    blob
+  end
 
   def book_attributes(attrs \\ %{}) do
     Enum.into(attrs, %{

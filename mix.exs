@@ -22,10 +22,7 @@ defmodule Honu.MixProject do
 
   # Run "mix help compile.app" to learn about applications.
   def application do
-    [
-      extra_applications: [:logger, :crypto],
-      mod: {Honu.Application, []}
-    ]
+    [extra_applications: [:logger, :crypto]]
   end
 
   # Run "mix help deps" to learn about dependencies.
@@ -36,9 +33,11 @@ defmodule Honu.MixProject do
       {:plug, "~> 1.19"},
       # Storage
       {:aws, "~> 1.0", optional: true},
+      # Optional cleanup worker
+      {:ecto_sql, "~> 3.15", optional: true},
+      {:oban, "~> 2.24", optional: true},
       # Test / doc
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
-      {:ecto_sql, "~> 3.15", only: :test},
       {:postgrex, "~> 0.23.1", only: :test}
     ]
   end

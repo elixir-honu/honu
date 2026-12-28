@@ -32,7 +32,7 @@ defmodule Honu.MixProject do
       # Web
       {:plug, "~> 1.19"},
       # Storage
-      {:aws, "~> 1.0", optional: true},
+      {:aws, "~> 1.0 and >= 1.0.15", optional: true},
       # Optional cleanup worker
       {:ecto_sql, "~> 3.15", optional: true},
       {:oban, "~> 2.24", optional: true},

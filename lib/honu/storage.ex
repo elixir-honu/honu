@@ -1,19 +1,75 @@
 defmodule Honu.Storage do
+  @moduledoc """
+  Storage adapters create a key once. A collision never grants permission to
+  replace or delete the existing object.
+
+  The built-in adapters accept a per-call `:timeout` in milliseconds. By
+  default the call runs inline. A timeout ends the local wait. The remote
+  service may still finish the request.
+
+  For adapters that track writes, pass a fresh UUID as `:operation_id` to
+  `put/3`. Save the key and ID before starting the transfer. Never reuse
+  either one for a second attempt. Only the reservation owner may resolve
+  the outcome.
+  """
+
   alias Honu.Attachments.Blob
   alias Honu.Upload
 
   @type option :: {atom(), any()}
+  @type reason :: atom() | {:http, pos_integer()} | String.t()
+  @type upload_status :: :owned | :missing | :conflict | {:error, reason()}
 
-  @callback read(Blob.t(), [option]) :: {:ok, binary()} | {:error, String.t()}
+  @callback read(Blob.t(), [option]) :: {:ok, binary()} | {:error, reason()}
 
   @doc """
-  Transfers an upload to the blob's key. Use the blob for the final filename
-  and metadata. The upload supplies the temporary path and original source.
+  Transfers the upload to a new key. Returns `{:error, :already_exists}`
+  on a collision. A transport error or timeout may leave a complete object.
   """
-  @callback put(Blob.t(), Upload.t(), [option]) :: {:ok, Blob.t()} | {:error, String.t()}
+  @callback put(Blob.t(), Upload.t(), [option]) :: {:ok, Blob.t()} | {:error, reason()}
 
-  @callback delete(Blob.t(), [option]) :: :ok | {:error, String.t()}
-  @callback exists?(Blob.t() | String.t(), [option]) :: true | false
+  @doc "Deletes a confirmed object. A missing object counts as success."
+  @callback delete(Blob.t(), [option]) :: :ok | {:error, reason()}
+  @callback exists?(Blob.t() | String.t(), [option]) :: boolean() | {:error, reason()}
+
+  @doc """
+  Checks whether the object belongs to a specific upload attempt.
+  A missing object may still arrive. Keep the reservation and check again.
+  A conflict means ownership cannot be established.
+  """
+  @callback upload_status(Blob.t(), Ecto.UUID.t(), [option]) :: upload_status()
+
+  @optional_callbacks upload_status: 3
+
+  @doc false
+  def run(opts, fun) do
+    case Keyword.get(opts, :timeout, :infinity) do
+      :infinity ->
+        fun.()
+
+      ms when is_integer(ms) and ms > 0 ->
+        task = Task.async(fun)
+
+        case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+          {:ok, result} -> result
+          {:exit, _} -> {:error, :interrupted}
+          nil -> {:error, :timeout}
+        end
+
+      _ ->
+        raise ArgumentError,
+              "expected :timeout to be a positive number of milliseconds or :infinity"
+    end
+  end
+
+  @doc false
+  def verify(%Blob{} = blob, size, digest) do
+    if size == blob.byte_size and Base.encode16(digest, case: :lower) == blob.checksum do
+      :ok
+    else
+      {:error, :checksum_mismatch}
+    end
+  end
 
   def config(key, opts \\ []) do
     Application.fetch_env!(:honu, __MODULE__)

@@ -4,7 +4,10 @@ defmodule Honu.AttachmentsTest do
   import HonuTest.SchemaFixtures
 
   alias Honu.Attachments
+  alias Honu.Storage.Disk
+  alias Honu.Upload
   alias HonuTest.Book
+  alias HonuTest.CustomUpload
   alias HonuTest.User
 
   test "attached?/1" do
@@ -23,6 +26,30 @@ defmodule Honu.AttachmentsTest do
   test "compute_checksum_in_chunks/1" do
     checksum = Attachments.compute_checksum_in_chunks("test/support/images/elixir.png")
     assert checksum == "630523f18b6f5b4d56fa3e1b3510c2ac"
+  end
+
+  test "a returned blob contains only stored fields, even before a fresh read" do
+    user = user_with_attachments_fixture()
+
+    for attachment <- [user.avatar | user.documents] do
+      blob = attachment.blob
+      refute Map.has_key?(blob, :path)
+      refute Map.has_key?(blob, :upload)
+      refute Map.has_key?(blob, :source)
+      assert_blob(blob)
+    end
+  end
+
+  test "a normalized custom upload is written with the selected filename and metadata" do
+    source = %CustomUpload{file: "test/support/images/elixir.png", name: "original.png"}
+    upload = %{Upload.new(source) | filename: "avatar.png", metadata: %{"alt" => "Photo"}}
+
+    blob = user_fixture(%{"avatar" => upload}).avatar.blob
+
+    assert blob.filename == "avatar.png"
+    assert blob.metadata == %{"alt" => "Photo"}
+    assert {:ok, contents} = Disk.read(blob)
+    assert contents == File.read!(source.file)
   end
 
   describe "attachment" do
@@ -505,7 +532,7 @@ defmodule Honu.AttachmentsTest do
     end
 
     test "update_record_with_attachment/3 with has_many, update attribute only" do
-      book = book_fixture() |> without_upload_paths()
+      book = book_fixture()
       old_page = book.pages |> List.first()
       old_blob = book.pages |> List.last() |> Map.get(:blob)
 
@@ -549,7 +576,7 @@ defmodule Honu.AttachmentsTest do
     end
 
     test "update_record_with_attachment/3 with has_many, update attribute only (atom)" do
-      book = book_fixture() |> without_upload_paths()
+      book = book_fixture()
       old_page = book.pages |> List.first()
       old_blob = book.pages |> List.last() |> Map.get(:blob)
 

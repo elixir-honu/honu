@@ -1,68 +1,50 @@
-defprotocol Honu.Upload do
-  @spec contents(struct()) :: {:ok, iodata()} | {:error, String.t()}
-  def contents(upload)
+defmodule Honu.Upload do
+  @moduledoc """
+  A temporary input for a file attachment.
 
-  @spec filename(struct()) :: String.t()
-  def filename(upload)
+  The original source and local path are only needed while transferring the
+  file. Store the resulting blob for later use. A Plug upload's filename and
+  content type come from the client and still require validation.
+  """
 
-  @spec content_type(struct()) :: String.t()
-  def content_type(upload)
+  alias Honu.Uploadable
 
-  @spec path(struct()) :: String.t()
-  def path(upload)
-end
+  @enforce_keys [:source, :path, :filename, :byte_size]
+  @derive {Inspect, only: [:filename, :content_type, :byte_size]}
+  defstruct [:source, :path, :filename, :content_type, :byte_size, :metadata]
 
-defimpl Honu.Upload, for: Plug.Upload do
-  def contents(%{path: path}) do
-    case File.read(path) do
-      {:error, reason} -> {:error, "Could not read path: #{reason}"}
-      success_tuple -> success_tuple
+  @type t :: %__MODULE__{
+          source: Uploadable.t(),
+          path: Path.t(),
+          filename: String.t(),
+          content_type: String.t() | nil,
+          byte_size: non_neg_integer(),
+          metadata: map() | nil
+        }
+
+  @doc """
+  Normalizes an uploadable source without reading the file contents.
+
+  Accepts a `Plug.Upload`, a trusted file path or a custom `Honu.Uploadable`.
+  Raises if the file is unavailable or is not a regular file.
+  """
+  @spec new(Uploadable.t() | t()) :: t()
+  def new(%__MODULE__{} = upload), do: upload
+
+  def new(source) do
+    path = Uploadable.path(source)
+    stat = File.stat!(path)
+
+    if stat.type != :regular do
+      raise ArgumentError, "expected a regular file for upload"
     end
-  end
 
-  def filename(%{filename: filename}), do: filename
-
-  def content_type(%{content_type: content_type}) do
-    content_type
-  end
-
-  def path(%{path: path}), do: path
-end
-
-defimpl Honu.Upload, for: BitString do
-  def contents(string) do
-    case File.read(find_file(string)) do
-      {:error, reason} -> {:error, "Could not read path: #{reason}"}
-      success_tuple -> success_tuple
-    end
-  end
-
-  def filename(string) do
-    string
-    |> find_file()
-    |> String.split("/")
-    |> List.last()
-  end
-
-  def content_type(string) do
-    string
-    |> find_file()
-    |> MIME.from_path()
-  end
-
-  def path(string) do
-    find_file(string)
-  end
-
-  # https://github.com/elixir-lang/elixir/blob/edb5e7e0523dc5fd4470ae9f7b511151beb72aad/lib/elixir/lib/code.ex#L1796
-  # If the file is found, returns its path in binary, fails otherwise.
-  defp find_file(file) do
-    file = Path.expand(file)
-
-    if File.regular?(file) do
-      file
-    else
-      raise "Error in file #{file}."
-    end
+    %__MODULE__{
+      source: source,
+      path: path,
+      filename: Uploadable.filename(source),
+      content_type: Uploadable.content_type(source),
+      byte_size: stat.size
+    }
   end
 end

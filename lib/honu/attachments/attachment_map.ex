@@ -1,39 +1,36 @@
 defprotocol Honu.Attachments.AttachmentMap do
-  @spec build(struct(), String.t()) :: map()
+  @spec build(t(), atom() | String.t()) :: map() | list()
   def build(struct, attachment_name)
 end
 
-defimpl Honu.Attachments.AttachmentMap, for: Plug.Upload do
-  def build(struct, attachment_name) do
-    %{"name" => attachment_name, "blob" => Honu.Attachments.Blob.build(struct)}
+defimpl Honu.Attachments.AttachmentMap, for: [Plug.Upload, Honu.Upload] do
+  def build(upload, attachment_name) do
+    @protocol.build(%{"file" => upload}, attachment_name)
   end
 end
 
 defimpl Honu.Attachments.AttachmentMap, for: List do
   def build(struct, attachment_name) do
-    Enum.reduce(struct, [], fn attachment, l ->
-      [@protocol.build(attachment, attachment_name) | l]
-    end)
+    Enum.map(struct, &@protocol.build(&1, attachment_name))
   end
 end
 
 defimpl Honu.Attachments.AttachmentMap, for: Map do
+  alias Honu.Attachments.Blob
+  alias Honu.Upload
+
   def build(%{"file" => file} = attrs, attachment_name) do
-    %{
-      "name" => to_string(attachment_name),
-      "blob" => Honu.Attachments.Blob.build(file)
-    }
-    |> Map.merge(Map.delete(attrs, "file"))
-    |> Map.delete("id")
+    attrs
+    |> Map.drop(["id", "file"])
+    |> Map.put("name", to_string(attachment_name))
+    |> Map.put("blob", blob_params(file))
   end
 
   def build(%{file: file} = attrs, attachment_name) do
-    %{
-      name: to_string(attachment_name),
-      blob: Honu.Attachments.Blob.build(file)
-    }
-    |> Map.merge(Map.delete(attrs, :file))
-    |> Map.delete(:id)
+    attrs
+    |> Map.drop([:id, :file])
+    |> Map.put(:name, to_string(attachment_name))
+    |> Map.put(:blob, blob_params(file))
   end
 
   def build(%{"0" => map} = attrs, attachment_name) when is_map(map) do
@@ -58,6 +55,11 @@ defimpl Honu.Attachments.AttachmentMap, for: Map do
 
   def build(%{"id" => _} = attrs, attachment_name) do
     Map.merge(%{"name" => to_string(attachment_name)}, attrs)
+  end
+
+  defp blob_params(file) do
+    upload = Upload.new(file)
+    Map.put(Blob.build(upload), :upload, upload)
   end
 
   defp build_one_with_index({id, attrs}, attachment_name) when is_map(attrs) do

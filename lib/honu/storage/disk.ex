@@ -1,6 +1,7 @@
 defmodule Honu.Storage.Disk do
   alias Honu.Attachments.Blob
   alias Honu.Storage
+  alias Honu.Upload
 
   @behaviour Storage
 
@@ -8,13 +9,13 @@ defmodule Honu.Storage.Disk do
   # as Plug will remove it once the request completes
   # https://hexdocs.pm/phoenix/1.3.0-rc.2/file_uploads.html
   @impl true
-  def put(blob = %Blob{}, opts \\ []) do
+  def put(%Blob{} = blob, %Upload{} = upload, opts \\ []) do
     make_path_for(blob.key, opts)
 
     if File.exists?(path_for(blob.key, opts)) || opts[:force] do
       {:error, "File already exists at upload destination"}
     else
-      File.cp!(blob.path, path_for(blob.key, opts))
+      File.cp!(upload.path, path_for(blob.key, opts))
       {:ok, blob}
     end
   end

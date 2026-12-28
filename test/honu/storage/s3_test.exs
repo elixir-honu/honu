@@ -3,16 +3,20 @@ defmodule Honu.Storage.S3Test do
 
   alias Honu.Attachments.Blob
   alias Honu.Storage.S3
+  alias Honu.Upload
+  alias HonuTest.CustomUpload
 
   setup do
-    {:ok, blob: struct!(Blob, Blob.build("test/support/images/elixir.png"))}
+    upload = Upload.new(%CustomUpload{file: "test/support/images/elixir.png", name: "avatar.png"})
+    {:ok, blob: struct!(Blob, Blob.build(upload)), upload: upload}
   end
 
-  test "the AWS client uploads, reads and deletes the same object", %{blob: blob} do
+  test "the AWS client uploads, reads and deletes the same object", %{blob: blob, upload: upload} do
     path = "/test-bucket/" <> blob.key
-    contents = File.read!(blob.path)
+    contents = File.read!(upload.path)
 
-    assert {:ok, ^blob} = S3.put(blob)
+    assert {:ok, ^blob} = S3.put(blob, upload)
+    assert_received {:read_upload, "avatar.png"}
     assert_received {:s3_request, :put, ^path, body}
     assert IO.iodata_to_binary(body) == contents
 
@@ -21,6 +25,18 @@ defmodule Honu.Storage.S3Test do
 
     assert :ok = S3.delete(blob)
     assert_received {:s3_request, :delete, ^path, _}
+  end
+
+  @tag :tmp_dir
+  test "a vanished Plug upload returns a read error before contacting S3", %{tmp_dir: dir} do
+    path = Path.join(dir, "upload")
+    File.write!(path, "temporary")
+    upload = Upload.new(%Plug.Upload{filename: "avatar.png", path: path})
+    blob = struct!(Blob, Blob.build(upload))
+    File.rm!(path)
+
+    assert {:error, "Could not read path: enoent"} = S3.put(blob, upload)
+    refute_received {:s3_request, _, _, _}
   end
 
   test "a missing object returns false from the AWS 404 response" do

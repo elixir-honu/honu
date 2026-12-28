@@ -10,6 +10,7 @@ defmodule Honu.Tide do
   alias Honu.Attachments.Blob
   alias Honu.Attachments.BlobPurge
   alias Honu.Attachments.BlobReservation
+  alias Honu.Telemetry
 
   @type result ::
           {:ok, non_neg_integer()}
@@ -40,6 +41,10 @@ defmodule Honu.Tide do
 
     cutoff = cutoff(retention)
     context = BlobPurge.new!([{:repo, repo} | opts])
+    Telemetry.tide_span(context.storage, fn -> run_pass(context, prefix, size, cutoff) end)
+  end
+
+  defp run_pass(%{repo: repo} = context, prefix, size, cutoff) do
     base = from b in Blob, prefix: ^prefix, order_by: b.id, limit: ^size
     now = now(repo)
 
@@ -112,17 +117,39 @@ defmodule Honu.Tide do
 
   defp process(context, %Blob{status: :uploading} = blob) do
     case BlobPurge.upload_status(context, blob) do
-      :owned -> expire(context.repo, blob)
-      {:error, {:storage, :upload_status, reason}} -> {:error, {:upload_status, reason}}
-      status -> {:error, {:upload_status, status}}
+      :owned ->
+        case BlobReservation.mark_expired(context.repo, blob) do
+          {1, _} -> Telemetry.tide_event(:recovered_upload, blob, context.storage)
+          {0, _} -> :ok
+        end
+
+        :skipped
+
+      {:error, {:storage, :upload_status, reason}} ->
+        unresolved(context, blob, reason)
+
+      status ->
+        unresolved(context, blob, status)
     end
   end
 
-  defp process(context, %Blob{status: :staged} = blob), do: expire(context.repo, blob)
-  defp process(context, blob), do: BlobPurge.purge_candidate(context, blob)
-
-  defp expire(repo, blob) do
-    BlobReservation.mark_expired(repo, blob)
+  defp process(context, %Blob{status: :staged} = blob) do
+    BlobReservation.mark_expired(context.repo, blob)
     :skipped
+  end
+
+  defp process(context, blob) do
+    result = BlobPurge.purge_candidate(context, blob)
+
+    if blob.status == :purging and result == :ok do
+      Telemetry.tide_event(:recovered_purge, blob, context.storage)
+    end
+
+    result
+  end
+
+  defp unresolved(context, blob, reason) do
+    Telemetry.tide_event(:unresolved_upload, blob, context.storage, reason)
+    {:error, {:upload_status, reason}}
   end
 end

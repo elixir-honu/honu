@@ -7,6 +7,7 @@ defmodule Honu.Attachments.BlobPurge do
   alias Honu.Attachments
   alias Honu.Attachments.Blob
   alias Honu.Storage
+  alias Honu.Telemetry
 
   def new!(opts) do
     opts = Keyword.validate!(opts, [:repo, :storage, storage_opts: [], purge_lease_seconds: 300])
@@ -136,8 +137,12 @@ defmodule Honu.Attachments.BlobPurge do
   end
 
   defp delete(context, blob) do
-    result = call(context, :delete, fn -> context.storage.delete(blob, context.storage_opts) end)
-    finalize(context.repo, blob, result)
+    Telemetry.blob_span(:purge, blob, context.storage, fn ->
+      result =
+        call(context, :delete, fn -> context.storage.delete(blob, context.storage_opts) end)
+
+      finalize(context.repo, blob, result)
+    end)
   end
 
   defp finalize(_repo, _blob, {:error, {:storage, :delete, reason}} = error)

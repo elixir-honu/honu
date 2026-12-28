@@ -29,6 +29,7 @@ defmodule Honu.MixProject do
   defp deps do
     [
       {:ecto, "~> 3.15"},
+      {:telemetry, "~> 1.0"},
       # Web
       {:plug, "~> 1.19"},
       # Storage

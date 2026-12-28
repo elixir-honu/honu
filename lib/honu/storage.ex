@@ -42,12 +42,27 @@ defmodule Honu.Storage do
   @optional_callbacks upload_status: 3
 
   @doc false
-  def run(opts, fun) do
+  def timeout!(opts) do
     case Keyword.get(opts, :timeout, :infinity) do
+      :infinity ->
+        :infinity
+
+      ms when is_integer(ms) and ms > 0 ->
+        ms
+
+      _ ->
+        raise ArgumentError,
+              "expected :timeout to be a positive number of milliseconds or :infinity"
+    end
+  end
+
+  @doc false
+  def run(opts, fun) do
+    case timeout!(opts) do
       :infinity ->
         fun.()
 
-      ms when is_integer(ms) and ms > 0 ->
+      ms ->
         task = Task.async(fun)
 
         case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
@@ -55,10 +70,6 @@ defmodule Honu.Storage do
           {:exit, _} -> {:error, :interrupted}
           nil -> {:error, :timeout}
         end
-
-      _ ->
-        raise ArgumentError,
-              "expected :timeout to be a positive number of milliseconds or :infinity"
     end
   end
 

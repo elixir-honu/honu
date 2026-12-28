@@ -80,6 +80,64 @@ defmodule Honu.Changeset do
   end
 
   @doc false
+  def upload(changeset, opts \\ [])
+  def upload(%Changeset{valid?: false} = changeset, _opts), do: changeset
+
+  def upload(%Changeset{data: %schema{} = parent} = changeset, opts) do
+    opts = Keyword.put_new(opts, :prefix, Ecto.get_meta(parent, :prefix))
+
+    Enum.reduce_while(schema.__honu__(:attachments), changeset, fn field, changeset ->
+      case get_change(changeset, field) do
+        nil -> {:cont, changeset}
+        children -> stage_children(changeset, field, children, opts)
+      end
+    end)
+  end
+
+  defp stage_children(parent, field, children, opts) do
+    {staged, failed?} =
+      Enum.map_reduce(List.wrap(children), false, fn
+        child, true -> {child, true}
+        child, false -> stage_child(child, opts)
+      end)
+
+    value = if is_list(children), do: staged, else: hd(staged)
+    parent = %{parent | changes: Map.put(parent.changes, field, value)}
+
+    if failed? do
+      {:halt, add_error(parent, field, "could not upload file", validation: :upload)}
+    else
+      {:cont, parent}
+    end
+  end
+
+  defp stage_child(%Changeset{action: action} = child, opts) when action in [:insert, :update] do
+    case get_change(child, :blob) do
+      %Changeset{params: %{"upload" => %Upload{} = upload}} = pending ->
+        upload = %{
+          upload
+          | filename: get_field(pending, :filename),
+            metadata: get_field(pending, :metadata)
+        }
+
+        case Blob.upload(upload, opts) do
+          {:ok, blob} ->
+            child = delete_change(child, :blob)
+            data = %{child.data | blob: blob, blob_id: blob.id}
+            {%{child | data: data, params: Map.delete(child.params || %{}, "blob")}, false}
+
+          {:error, _} ->
+            {child, true}
+        end
+
+      _ ->
+        {child, false}
+    end
+  end
+
+  defp stage_child(child, _opts), do: {child, false}
+
+  @doc false
   def build_attachment(record, field, %Blob{} = blob, attrs) do
     association = collection!(record, field)
 

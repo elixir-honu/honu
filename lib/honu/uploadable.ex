@@ -13,6 +13,7 @@ defprotocol Honu.Uploadable do
   @spec filename(t()) :: String.t()
   def filename(source)
 
+  @doc "Returns the type declared by the source, or `nil` when none was supplied."
   @spec content_type(t()) :: String.t() | nil
   def content_type(source)
 
@@ -29,7 +30,7 @@ end
 
 defimpl Honu.Uploadable, for: BitString do
   def filename(file), do: Path.basename(file)
-  def content_type(file), do: MIME.from_path(file)
+  def content_type(_file), do: nil
   def path(file), do: Path.expand(file)
 
   def contents(file) do

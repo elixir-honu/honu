@@ -17,6 +17,33 @@ defmodule Honu.Attachments.UploadTest do
 
   @moduletag :capture_log
 
+  test "casting and identifying new uploads do not write rows or call storage" do
+    track_uploads()
+
+    changeset =
+      %User{}
+      |> User.changeset(user_attributes(%{"avatar" => upload("avatar.png")}))
+      |> Honu.Changeset.cast_attachment(:avatar, require_detected_type: true)
+      |> Honu.Changeset.put_attachment(:documents, [upload("file.png")],
+        require_detected_type: true
+      )
+
+    assert changeset.valid?
+    refute_received {:put, _}
+    refute_received {:delete, _}
+    refute Repo.exists?(Blob)
+    refute Repo.exists?(User)
+    refute Repo.exists?(UserAttachment)
+  end
+
+  test "the existing upload helper persists the type identified from the file" do
+    file = %{upload("avatar.jpg") | content_type: "image/jpeg"}
+    user = user_with_attachments_fixture(%{"avatar" => file})
+
+    assert user.avatar.blob.content_type == "image/png"
+    assert Repo.get!(Blob, user.avatar.blob_id).content_type == "image/png"
+  end
+
   test "editing a returned record writes only newly supplied files" do
     book = book_fixture()
     [first, second] = book.pages

@@ -2,7 +2,35 @@ defmodule Honu.SchemaTest do
   use ExUnit.Case, async: true
 
   alias HonuTest.Book
+  alias HonuTest.Profile
   alias HonuTest.User
+
+  describe "__honu__/1" do
+    test "lists attachment fields in declaration order" do
+      assert User.__honu__(:attachments) == [:avatar, :documents]
+      assert Book.__honu__(:attachments) == [:cover, :pages]
+    end
+
+    test "returns an empty list when only ordinary associations are declared" do
+      assert Profile.__honu__(:attachments) == []
+    end
+  end
+
+  describe "__honu__/2" do
+    test "returns the original Ecto association metadata for each attachment" do
+      assert User.__honu__(:attachment, :avatar) == User.__schema__(:association, :avatar)
+      assert User.__honu__(:attachment, :documents) == User.__schema__(:association, :documents)
+      assert Book.__honu__(:attachment, :cover) == Book.__schema__(:association, :cover)
+      assert Book.__honu__(:attachment, :pages) == Book.__schema__(:association, :pages)
+    end
+
+    test "returns nil for ordinary associations, scalar fields and unknown names" do
+      assert Profile.__schema__(:association, :user)
+      assert Profile.__honu__(:attachment, :user) == nil
+      assert User.__honu__(:attachment, :username) == nil
+      assert User.__honu__(:attachment, :unknown) == nil
+    end
+  end
 
   test "has_one_attached/2 scopes attachments by name and record" do
     avatar = User.__schema__(:association, :avatar)

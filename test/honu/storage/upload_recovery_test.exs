@@ -1,9 +1,10 @@
 defmodule Honu.Storage.UploadRecoveryTest do
   use HonuTest.MigrationCase, async: false
 
+  import Ecto.Query
+
   alias Honu.Attachments.Blob
   alias Honu.Storage.S3
-  alias Honu.Upload
   alias HonuTest.S3Client
 
   @moduletag :commit
@@ -11,24 +12,23 @@ defmodule Honu.Storage.UploadRecoveryTest do
   test "an expired reservation identifies a PUT completed after a timeout and a missing scan",
        %{prefix: prefix} = context do
     assert :ok = migrate(context, 1, "Honu.Migration.install(version: 3)")
-    upload = Upload.new("test/support/images/elixir.png")
-    blob = struct!(Blob, Blob.build(upload))
-    operation = Ecto.UUID.generate()
+    opts = [s3_client: delayed_client()]
 
-    Repo.query!(
-      """
-      INSERT INTO #{prefix}.honu_blobs
-        (id, key, filename, byte_size, checksum, inserted_at, updated_at, status, operation_id, expires_at)
-      VALUES (gen_random_uuid(), $1, $2, $3, $4, now(), now(), 'uploading', $5::text::uuid,
-              timezone('UTC', now()) + interval '15 minutes')
-      """,
-      [blob.key, blob.filename, blob.byte_size, blob.checksum, operation]
-    )
+    assert {:error, {:storage, :put, :timeout}} =
+             Honu.upload_blob("test/support/images/elixir.png",
+               prefix: prefix,
+               storage: S3,
+               storage_opts: [timeout: 200] ++ opts
+             )
 
-    opts = [s3_client: delayed_client(), operation_id: operation]
-    assert {:error, :timeout} = S3.put(blob, upload, [timeout: 200] ++ opts)
     assert_received {:accepted, complete}
     assert expired(prefix) == []
+
+    fields = Blob.__schema__(:fields)
+    blob = Repo.one!(from(b in Blob, select: struct(b, ^fields)), prefix: prefix)
+    assert blob.status == :uploading
+    operation = blob.operation_id
+    assert {:error, :not_found} = Honu.read_blob(blob, storage: S3, storage_opts: opts)
 
     Repo.query!("""
     UPDATE #{prefix}.honu_blobs SET expires_at = timezone('UTC', now()) - interval '1 second'

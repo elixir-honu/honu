@@ -2,15 +2,9 @@ defmodule Honu.Attachments.BlobReservation do
   @moduledoc false
 
   import Ecto.Query
-  import Honu.Attachments.BlobQuery, only: [database_now: 0]
+  import Honu.Attachments.BlobQuery, only: [database_now: 0, deadline: 1]
 
   alias Honu.Attachments.Blob
-
-  defmacrop deadline(seconds) do
-    quote do
-      fragment("? + ? * interval '1 second'", database_now(), type(^unquote(seconds), :integer))
-    end
-  end
 
   def reserve(repo, prefix, attrs, lease) do
     timestamp = from _ in fragment("SELECT 1"), select: database_now()
@@ -70,7 +64,7 @@ defmodule Honu.Attachments.BlobReservation do
         {:ok, Ecto.put_meta(staged, context: {:honu, repo, repo.get_dynamic_repo()})}
 
       {0, _} ->
-        mark_late_upload(repo, blob)
+        mark_expired(repo, blob)
         {:error, :lease_lost}
     end
   end
@@ -79,9 +73,20 @@ defmodule Honu.Attachments.BlobReservation do
     repo.delete_all(attempt(blob))
   end
 
-  defp mark_late_upload(repo, blob) do
+  def mark_expired(repo, blob) do
+    target =
+      case blob.status do
+        :uploading ->
+          attempt(blob)
+
+        :staged ->
+          from b in Blob,
+            prefix: ^Ecto.get_meta(blob, :prefix),
+            where: b.id == ^blob.id and b.key == ^blob.key and b.status == :staged
+      end
+
     query =
-      from b in attempt(blob),
+      from b in target,
         where: b.expires_at <= database_now(),
         update: [
           set: [

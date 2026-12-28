@@ -5,7 +5,7 @@ defmodule Honu.Tide.GenServer do
       {Honu.Tide.GenServer, repo: MyApp.Repo, interval: :timer.hours(2)}
 
   Runs once on startup, then waits `:interval` milliseconds after each run.
-  Accepts the same batch size and retention options as `Honu.Tide.purge_deleted_blobs/2`.
+  Accepts the same options as `Honu.Tide.run/2`.
   """
 
   use GenServer
@@ -30,7 +30,7 @@ defmodule Honu.Tide.GenServer do
 
   @impl true
   def handle_info(:purge, state) do
-    case Tide.purge_deleted_blobs(state.repo, state.opts) do
+    case Tide.run(state.repo, state.opts) do
       {:ok, _count} -> :ok
       {:error, failure} -> Logger.error("Honu.Tide purge failed: #{inspect(failure)}")
     end

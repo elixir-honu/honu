@@ -1,4 +1,60 @@
 defmodule Honu.Migration do
+  @moduledoc """
+  PostgreSQL migrations for Honu. Use these helpers in an Ecto `change/0`.
+
+  Version 0 means the table is absent. Version 1 is the original unversioned
+  schema. Version 2 records the reviewed inventory on the participating tables.
+  Run `mix honu.gen.migration` to prepare an upgrade or pass `--install` for a
+  fresh database. Review every field and cardinality before migrating.
+
+  Keep the original macros in existing migrations. New migrations use literal
+  names so they can be replayed after an application schema changes.
+  """
+
+  alias Honu.Migrations.Catalog
+
+  @doc "Reads a table's version in the given repository. Defaults to the blob table."
+  def migrated_version(repo, opts \\ []) do
+    opts = Keyword.validate!(opts, [:prefix, table: "honu_blobs"])
+    Catalog.version(repo, Catalog.prefix(repo, opts[:prefix]), opts[:table])
+  end
+
+  if Code.ensure_loaded?(Ecto.Migration) do
+    alias Honu.Migrations.Postgres
+
+    @doc """
+    Creates the shared blob table. Rolling back removes the empty table.
+
+        Honu.Migration.install(version: 2)
+    """
+    defdelegate install(opts), to: Postgres
+
+    @doc """
+    Creates an attachment table for an existing parent. Use the same version
+    as the blob table. Add application columns and indexes with Ecto afterwards.
+
+        Honu.Migration.add_table("honu_post_attachments",
+          version: 2,
+          parent: "posts",
+          type: :binary_id,
+          fields: %{"cover" => :one, "images" => :many},
+          updated_at: false
+        )
+    """
+    defdelegate add_table(name, opts), to: Postgres
+
+    @doc """
+    Upgrades the listed tables together. Rollback leaves `:from` installed.
+
+        Honu.Migration.upgrade(
+          from: 1,
+          to: 2,
+          tables: %{"honu_post_attachments" => %{"images" => :many}}
+        )
+    """
+    defdelegate upgrade(opts), to: Postgres
+  end
+
   defmacro create_blobs_table do
     quote do
       create table(:honu_blobs, primary_key: false) do

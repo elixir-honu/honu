@@ -18,9 +18,35 @@ def deps do
 end
 ```
 
-## Usage
+## First-time setup in Honu 0.4.0 (unreleased)
 
-After installation it's necessary to create a folder in where the files will reside for the default Storage behaviour.
+With the development version of Honu, Ecto SQL and a PostgreSQL repository
+configured, preview the changes and run the installer from your application.
+
+```bash
+mix honu.install --dry-run
+mix honu.install
+```
+
+The installer generates an Ecto migration for the shared blob table and
+any declared attachments. Review the migration, add any custom columns
+and indexes, then run `mix ecto.migrate`. Pass `--repo MyApp.Repo` when you
+have more than one repository. See `mix help honu.install` for all options.
+
+Honu configures disk storage under `storage/honu/dev` and `storage/honu/test`,
+adds an ignore rule and imports its formatter settings. Directories are
+created on the first write. Existing storage settings are preserved. For
+custom configuration or formatter files, follow the instructions printed
+by the installer. Configure production storage, web routes and Tide separately.
+
+You can install before declaring your first attachment. Use
+`Honu.Migration.add_table/2` in a later migration as shown in the
+[user avatar guide](guides/user_avatar.md). For an existing installation,
+see the [upgrade instructions](CHANGELOG.md#versioned-postgresql-migrations).
+
+## Manual setup for Honu 0.3.x
+
+Create a directory for the default disk storage.
 
 ```bash
 mkdir storage

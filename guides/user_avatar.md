@@ -15,7 +15,33 @@ defmodule MyApp.Accounts.User do
 end
 ```
 
-To do so, first the creation of the attachments table for the above User module is needed.
+### Using the 0.4.0 installer
+
+If the installation migration already includes `honu_user_attachments`,
+skip to the attachment schema. If you ran `mix honu.install` before
+declaring the avatar, add the table in a new migration.
+
+```bash
+mix ecto.gen.migration create_user_attachments
+```
+
+Use the following in the generated migration, changing `:id` to
+`:binary_id` for a UUID parent.
+
+```elixir
+def change do
+  Honu.Migration.add_table("honu_user_attachments",
+    version: 2,
+    parent: "users",
+    type: :id,
+    fields: %{"avatar" => :one}
+  )
+end
+```
+
+### Manual setup for Honu 0.3.x
+
+Create the attachment table for the user schema.
 
 ```bash
 mix ecto.gen.migration create_user_attachments
@@ -32,7 +58,9 @@ defmodule MyApp.Repo.Migrations.CreateUserAttachments do
 end
 ```
 
-After creating the intermediary table, it's time to create the module that will represent it.
+### Attachment schema
+
+Create the module for the attachment table.
 
 ```elixir
 defmodule MyApp.Attachments.UserAttachment do
@@ -71,6 +99,7 @@ For this example, a user only was one avatar.
 ```elixir
 defmodule MyApp.Accounts.User do
   use Ecto.Schema
+  use Honu.Schema
   import Ecto.Changeset
   alias MyApp.Attachments.UserAttachment
   alias Honu.Attachments.Attachment

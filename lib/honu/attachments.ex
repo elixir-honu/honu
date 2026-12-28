@@ -1,9 +1,12 @@
 defmodule Honu.Attachments do
   import Ecto.Query, warn: false
+  require Logger
 
+  alias Ecto.Changeset
   alias Ecto.Multi
-  alias Honu.Storage
   alias Honu.Attachments.Blob
+  alias Honu.Storage
+  alias Honu.Upload
 
   def attached?(%Blob{}), do: true
   def attached?(%Ecto.Association.NotLoaded{}), do: false
@@ -58,16 +61,20 @@ defmodule Honu.Attachments do
 
   def create_record_with_attachment({record, changeset_func}, attrs, attachments_names)
       when is_function(changeset_func, 2) do
+    changeset = changeset_func.(record, attrs)
+
     Multi.new()
-    |> Multi.insert(:record, changeset_func.(record, attrs))
-    |> upload_blobs(attachments_names)
+    |> Multi.insert(:record, changeset)
+    |> upload_blobs(changeset, attachments_names)
   end
 
   def update_record_with_attachment({record, changeset_func}, attrs, attachments_names)
       when is_function(changeset_func, 2) do
+    changeset = changeset_func.(record, attrs)
+
     Multi.new()
-    |> Multi.prepend(Multi.update(Multi.new(), :record, changeset_func.(record, attrs)))
-    |> upload_blobs(attachments_names)
+    |> Multi.update(:record, changeset)
+    |> upload_blobs(changeset, attachments_names)
   end
 
   def delete_record_with_attachment(record, attachments_names) do
@@ -75,44 +82,76 @@ defmodule Honu.Attachments do
     |> Multi.prepend(Multi.delete(Multi.new(), :record, record))
   end
 
-  defp upload_blobs(multi, attachments_names) do
+  defp upload_blobs(multi, changeset, names) do
+    uploads = uploads_by_key(changeset, names)
+
     Multi.run(multi, :upload, fn _repo, %{record: record} ->
-      # TODO: stop when first put file fails instead of uploading all and then
-      #       deleting all
-      Enum.map(attachments_names, fn attachment_name ->
-        case Map.get(record, attachment_name) do
-          att when is_list(att) -> Enum.map(att, &maybe_put_blob/1)
-          att -> maybe_put_blob(att)
-        end
-      end)
-      |> List.flatten()
-      # [{:ok, blob} | {:error, reason}]
-      |> (fn list ->
-            Enum.find(list, fn x -> elem(x, 0) == :error end)
-            |> case do
-              {:error, _} ->
-                # TODO:
-                # Delete files from Storage, async
-                # Enum.each(&1, fn x -> AsyncStorage.delete(x) end)
-                Enum.filter(list, fn x -> elem(x, 0) == :error end)
-                |> Enum.each(fn x -> Storage.config!(:storage).delete(x) end)
+      storage = Storage.config!(:storage)
 
-                {:error, record}
+      record
+      |> new_blobs(names, uploads)
+      |> Enum.reduce_while([], &put_blob(&1, &2, storage))
+      |> case do
+        {:error, blob, reason, uploaded} ->
+          Logger.error("Honu failed to upload blob #{blob.key}: #{inspect(reason)}")
+          undo_uploads(uploaded, storage)
+          {:error, record}
 
-              nil ->
-                {:ok, record}
-            end
-          end).()
+        _uploaded ->
+          {:ok, record}
+      end
     end)
   end
 
-  # This is an update.
-  defp maybe_put_blob(%{blob: %Blob{path: nil}} = attachment) do
-    {:ok, attachment.blob}
+  # Match by key so order doesn't matter.
+  defp uploads_by_key(changeset, names) do
+    for name <- names,
+        attachment <- List.wrap(Changeset.get_change(changeset, name)),
+        %Changeset{action: :insert, params: %{"upload" => %Upload{} = upload}} = blob <-
+          List.wrap(Changeset.get_change(attachment, :blob)),
+        into: %{},
+        do: {Changeset.get_field(blob, :key), upload}
   end
 
-  defp maybe_put_blob(%{blob: %Blob{}} = attachment) do
-    Storage.config!(:storage).put(attachment.blob)
+  defp new_blobs(record, names, uploads) do
+    for name <- names,
+        %{blob: %Blob{} = blob} <- List.wrap(Map.fetch!(record, name)),
+        upload = Map.get(uploads, blob.key),
+        do: {blob, upload}
+  end
+
+  defp put_blob({blob, upload}, uploaded, storage) do
+    case storage.put(blob, upload, []) do
+      {:ok, stored} -> {:cont, [stored | uploaded]}
+      {:error, reason} -> {:halt, {:error, blob, reason, uploaded}}
+    end
+  rescue
+    error ->
+      undo_uploads(uploaded, storage)
+      reraise error, __STACKTRACE__
+  end
+
+  # Tide can't find these files after a rollback.
+  defp undo_uploads(uploaded, storage) do
+    uploaded
+    |> Task.async_stream(&delete_upload(&1, storage),
+      max_concurrency: 4,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Stream.run()
+  end
+
+  defp delete_upload(blob, storage) do
+    case storage.delete(blob) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("Honu could not remove upload #{blob.key}: #{inspect(reason)}")
+    end
+  rescue
+    error -> Logger.error("Honu could not remove upload #{blob.key}: #{Exception.message(error)}")
   end
 
   defp mark_attachments_for_deletion(record, attachments_names) do

@@ -2,6 +2,7 @@ defmodule HonuTest.SchemaFixtures do
   alias Honu.Attachments
   alias Honu.Attachments.Blob
   alias Honu.Storage.Disk
+  alias Honu.Upload
   alias HonuTest.Book
   alias HonuTest.Repo
   alias HonuTest.User
@@ -9,9 +10,10 @@ defmodule HonuTest.SchemaFixtures do
   @image "test/support/images/elixir.png"
 
   def blob_fixture(attrs \\ %{}) do
-    attrs = Enum.into(attrs, Blob.build(@image))
+    upload = Upload.new(@image)
+    attrs = Enum.into(attrs, Blob.build(upload))
     blob = %Blob{} |> Blob.changeset(attrs) |> Repo.insert!()
-    {:ok, blob} = Disk.put(blob)
+    {:ok, blob} = Disk.put(blob, upload)
     blob
   end
 
@@ -44,13 +46,6 @@ defmodule HonuTest.SchemaFixtures do
       "documents" => [%{"file" => @image}, %{"file" => @image}]
     })
     |> user_fixture()
-  end
-
-  # Simulate a later request without fetching the same book and blobs again.
-  def without_upload_paths(%Book{} = book) do
-    update_in(book, [Access.key!(:pages), Access.all(), Access.key!(:blob)], fn blob ->
-      Ecto.reset_fields(blob, [:path])
-    end)
   end
 
   defp insert_with_attachments!(schema, attrs) do

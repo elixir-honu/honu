@@ -1,6 +1,7 @@
 defmodule Honu.Storage.S3 do
   alias Honu.Attachments.Blob
   alias Honu.Storage
+  alias Honu.Upload
 
   @behaviour Storage
 
@@ -39,17 +40,20 @@ defmodule Honu.Storage.S3 do
   end
 
   @impl true
-  def put(blob = %Blob{}, opts \\ []) do
-    client = client()
-    {:ok, contents} = Honu.Upload.contents(blob.path)
-
-    AWS.S3.put_object(
-      client,
-      Storage.config!(:s3_bucket, opts),
-      path_for(blob.key, opts),
-      %{"Body" => contents, "ContentMD5" => content_md5(blob), "ContentType" => blob.content_type}
-    )
-    |> handle_put(blob)
+  def put(%Blob{} = blob, %Upload{} = upload, opts \\ []) do
+    with {:ok, contents} <- Honu.Uploadable.contents(upload.source) do
+      AWS.S3.put_object(
+        client(),
+        Storage.config!(:s3_bucket, opts),
+        path_for(blob.key, opts),
+        %{
+          "Body" => contents,
+          "ContentMD5" => content_md5(blob),
+          "ContentType" => blob.content_type
+        }
+      )
+      |> handle_put(blob)
+    end
   end
 
   @impl true

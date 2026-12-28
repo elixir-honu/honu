@@ -1,4 +1,10 @@
 defmodule Honu.Storage.S3 do
+  @moduledoc """
+  Uses conditional PUT requests for new keys. The endpoint must enforce
+  `If-None-Match: *` and preserve user metadata. A tracked object's upload
+  ID stays in its metadata for the lifetime of the object.
+  """
+
   alias Honu.Attachments.Blob
   alias Honu.Storage
   alias Honu.Upload
@@ -11,62 +17,110 @@ defmodule Honu.Storage.S3 do
   end
 
   @impl true
-  def delete(blob = %Blob{}, opts \\ []) do
-    AWS.S3.delete_object(
-      client(),
-      Storage.config!(:s3_bucket, opts),
-      path_for(blob.key, opts),
-      %{}
-    )
-    |> handle_delete()
-  end
-
-  @impl true
-  def exists?(blob_or_key, opts \\ [])
-
-  @impl true
-  def exists?(blob = %Blob{}, opts) do
-    exists?(blob.key, opts)
-  end
-
-  @impl true
-  def exists?(key, opts) when is_binary(key) do
-    AWS.S3.get_object(
-      client(),
-      Storage.config!(:s3_bucket, opts),
-      path_for(key, opts)
-    )
-    |> handle_exists()
-  end
-
-  @impl true
   def put(%Blob{} = blob, %Upload{} = upload, opts \\ []) do
-    with {:ok, contents} <- Honu.Uploadable.contents(upload.source) do
-      AWS.S3.put_object(
-        client(),
-        Storage.config!(:s3_bucket, opts),
-        path_for(blob.key, opts),
-        %{
+    Storage.run(opts, fn ->
+      with {:ok, contents} <- Honu.Uploadable.contents(upload.source),
+           digest = :crypto.hash(:md5, contents),
+           :ok <- Storage.verify(blob, IO.iodata_length(contents), digest) do
+        input = %{
           "Body" => contents,
-          "ContentMD5" => content_md5(blob),
-          "ContentType" => blob.content_type
+          "ContentMD5" => Base.encode64(digest),
+          "ContentType" => blob.content_type,
+          "IfNoneMatch" => "*",
+          "Metadata" => metadata(opts[:operation_id])
         }
-      )
-      |> handle_put(blob)
+
+        case AWS.S3.put_object(client(opts), bucket(opts), path_for(blob.key, opts), input) do
+          {:ok, _, %{status_code: 200}} -> {:ok, blob}
+          {:error, {_, %{status_code: 412}}} -> {:error, :already_exists}
+          {:error, {_, %{status_code: 409}}} -> {:error, :conflict}
+          {:error, reason} -> error(reason)
+        end
+      end
+    end)
+  end
+
+  defp metadata(nil), do: %{}
+  defp metadata(id), do: %{"honu-upload-id" => Ecto.UUID.cast!(id)}
+
+  @impl true
+  def upload_status(%Blob{} = blob, operation, opts \\ []) do
+    id = Ecto.UUID.cast!(operation)
+
+    case head(blob.key, opts) do
+      {:ok, headers} ->
+        if header(headers, "x-amz-meta-honu-upload-id") == id, do: :owned, else: :conflict
+
+      other ->
+        other
     end
   end
 
   @impl true
-  def read(blob = %Blob{}, opts \\ []) do
-    AWS.S3.get_object(
-      client(),
-      Storage.config!(:s3_bucket, opts),
-      path_for(blob.key, opts)
-    )
-    |> handle_read(blob)
+  def delete(%Blob{} = blob, opts \\ []) do
+    Storage.run(opts, fn ->
+      case AWS.S3.delete_object(client(opts), bucket(opts), path_for(blob.key, opts), %{}) do
+        {:ok, _, %{status_code: 204}} -> :ok
+        {:error, reason} -> error(reason)
+      end
+    end)
   end
 
-  def client do
+  @impl true
+  def exists?(blob_or_key, opts \\ [])
+  def exists?(%Blob{key: key}, opts), do: exists?(key, opts)
+
+  def exists?(key, opts) when is_binary(key) do
+    case head(key, opts) do
+      {:ok, _} -> true
+      :missing -> false
+      {:error, _} = error -> error
+    end
+  end
+
+  defp head(key, opts) do
+    Storage.run(opts, fn ->
+      case AWS.S3.head_object(client(opts), bucket(opts), path_for(key, opts), %{}) do
+        {:ok, _, %{status_code: 200, headers: headers}} -> {:ok, headers}
+        {:error, {_, %{status_code: 404}}} -> :missing
+        {:error, reason} -> error(reason)
+      end
+    end)
+  end
+
+  @impl true
+  def read(%Blob{} = blob, opts \\ []) do
+    Storage.run(opts, fn ->
+      case AWS.S3.get_object(client(opts), bucket(opts), path_for(blob.key, opts)) do
+        {:ok, _, %{status_code: 200, body: body}} ->
+          with :ok <- Storage.verify(blob, byte_size(body), :crypto.hash(:md5, body)) do
+            {:ok, body}
+          end
+
+        {:error, reason} ->
+          error(reason)
+      end
+    end)
+  end
+
+  defp error({_, %{status_code: code}}) when is_integer(code), do: {:error, {:http, code}}
+  defp error(%{reason: reason}), do: error(reason)
+
+  defp error(reason)
+       when reason in [:timeout, :connect_timeout, :checkout_timeout, :recv_timeout],
+       do: {:error, :timeout}
+
+  defp error(_reason), do: {:error, :transport}
+
+  defp header(headers, key) do
+    Enum.find_value(headers, fn {name, value} ->
+      if String.downcase(name) == key, do: value
+    end)
+  end
+
+  defp bucket(opts), do: Storage.config!(:s3_bucket, opts)
+
+  def client(opts \\ []) do
     unless Code.ensure_loaded?(AWS.S3) do
       raise """
       Could not find aws dependency.
@@ -75,17 +129,20 @@ defmodule Honu.Storage.S3 do
       """
     end
 
-    case Storage.config(:s3_client) do
+    case Storage.config(:s3_client, opts) do
+      {:ok, client} when is_struct(client, AWS.Client) ->
+        client
+
       {:ok, module} ->
         module.client()
 
       :error ->
         AWS.Client.create(
-          Storage.config!(:s3_access_key_id),
-          Storage.config!(:s3_secret_access_key),
-          Storage.config!(:s3_region)
+          Storage.config!(:s3_access_key_id, opts),
+          Storage.config!(:s3_secret_access_key, opts),
+          Storage.config!(:s3_region, opts)
         )
-        |> maybe_put_endpoint()
+        |> maybe_put_endpoint(opts)
     end
   end
 
@@ -96,55 +153,10 @@ defmodule Honu.Storage.S3 do
     end
   end
 
-  defp handle_delete({:error, error}), do: handle_error(error)
-
-  defp handle_delete({:ok, _, %{status_code: 204}}) do
-    :ok
-  end
-
-  defp handle_exists({:ok, _, %{status_code: 200}}), do: true
-  defp handle_exists({:error, {_error_atom, %{status_code: 404}}}), do: false
-  defp handle_exists({:error, error}), do: handle_error(error)
-
-  defp handle_put({:error, error}, _blob), do: handle_error(error)
-
-  defp handle_put({:ok, _, %{status_code: 200}}, blob) do
-    {:ok, blob}
-  end
-
-  defp handle_read({:error, error}, _blob), do: handle_error(error)
-
-  defp handle_read({:ok, _, %{status_code: 200, body: contents} = request}, blob) do
-    etag =
-      request.headers
-      |> get_resp_header("etag")
-      |> String.trim("\"")
-
-    if etag == blob.checksum do
-      {:ok, contents}
-    else
-      handle_error("ETag #{etag} doesn't match blob checksum #{blob.checksum}")
-    end
-  end
-
-  defp handle_error(error), do: {:error, "S3 error: #{inspect(error)}"}
-
-  defp get_resp_header(headers, key) do
-    headers
-    |> List.keyfind(key, 0)
-    |> elem(1)
-  end
-
-  defp maybe_put_endpoint(client) do
-    case Storage.config(:s3_endpoint) do
+  defp maybe_put_endpoint(client, opts) do
+    case Storage.config(:s3_endpoint, opts) do
       {:ok, endpoint} -> AWS.Client.put_endpoint(client, endpoint)
       :error -> client
     end
-  end
-
-  defp content_md5(blob) do
-    blob.checksum
-    |> Base.decode16!(case: :lower)
-    |> Base.encode64()
   end
 end

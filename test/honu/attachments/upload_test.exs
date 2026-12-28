@@ -117,7 +117,7 @@ defmodule Honu.Attachments.UploadTest do
     assert_received {:put, %Blob{filename: "taken.png"}}
     refute_received {:put, _}
     refute_received {:delete, _}
-    assert {:ok, "original"} = Disk.read(taken.blob)
+    assert File.read!(Disk.path_for(taken.blob.key)) == "original"
     refute Repo.get(User, record.id)
   end
 

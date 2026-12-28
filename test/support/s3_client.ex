@@ -1,34 +1,63 @@
 defmodule HonuTest.S3Client do
   @behaviour AWS.HTTPClient
 
-  def client do
+  def client(opts \\ []) do
     AWS.Client.create("test-key", "test-secret", "eu-west-1")
     |> AWS.Client.put_endpoint("s3.example.test")
-    |> AWS.Client.put_http_client({__MODULE__, []})
+    |> AWS.Client.put_http_client({__MODULE__, opts})
   end
 
   @impl true
-  def request(method, url, body, _headers, _opts) do
+  def request(method, url, body, raw_headers, opts) do
     path = URI.parse(url).path
-    send(self(), {:s3_request, method, path, body})
+    owner = Keyword.get(opts, :owner, self())
+    headers = Map.new(raw_headers, fn {name, value} -> {String.downcase(name), value} end)
+    send(owner, {:s3_request, method, path, body})
+    send(owner, {:s3_headers, method, headers})
 
-    case method do
-      :put ->
-        {:ok, %{status_code: 200, headers: [], body: ""}}
+    perform = fn -> respond(method, path, body, headers, opts[:objects]) end
 
-      :delete ->
-        {:ok, %{status_code: 204, headers: [], body: ""}}
-
-      :get when path == "/test-bucket/missing" ->
-        {:ok, %{status_code: 404, headers: [], body: ""}}
-
-      :get ->
-        {:ok,
-         %{
-           status_code: 200,
-           headers: [{"etag", ~s("630523f18b6f5b4d56fa3e1b3510c2ac")}],
-           body: File.read!("test/support/images/elixir.png")
-         }}
+    case opts[:intercept] do
+      nil -> perform.()
+      intercept -> intercept.(method, perform)
     end
+  end
+
+  defp respond(:put, path, body, headers, objects) do
+    contents = IO.iodata_to_binary(body)
+    metadata = Map.take(headers, ["x-amz-meta-honu-upload-id"])
+    object = {path, contents, Map.to_list(metadata)}
+
+    cond do
+      headers["if-none-match"] != "*" -> response(400)
+      headers["content-md5"] != Base.encode64(:crypto.hash(:md5, contents)) -> response(400)
+      is_nil(objects) or :ets.insert_new(objects, object) -> response(200)
+      true -> response(412)
+    end
+  end
+
+  defp respond(:delete, path, _, _, objects) do
+    if objects, do: :ets.delete(objects, path)
+    response(204)
+  end
+
+  defp respond(method, path, _, _, objects) when method in [:head, :get] do
+    case lookup(objects, path) do
+      [] ->
+        response(404)
+
+      [{_, contents, headers}] ->
+        etag = :crypto.hash(:md5, contents) |> Base.encode16(case: :lower)
+        body = if method == :get, do: contents, else: ""
+        response(200, body, [{"etag", ~s("#{etag}")} | headers])
+    end
+  end
+
+  defp lookup(nil, "/test-bucket/missing"), do: []
+  defp lookup(nil, path), do: [{path, File.read!("test/support/images/elixir.png"), []}]
+  defp lookup(objects, path), do: :ets.lookup(objects, path)
+
+  def response(status, body \\ "", headers \\ []) do
+    {:ok, %{status_code: status, headers: headers, body: body}}
   end
 end

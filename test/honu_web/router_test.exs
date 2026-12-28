@@ -27,6 +27,17 @@ defmodule HonuWeb.RouterTest do
     refute Disk.exists?(blob)
   end
 
+  test "a signed URL cannot serve an incomplete disk file" do
+    blob = blob_fixture()
+    url = StorageHelpers.blob_url(Plug.Test.conn(:get, "/"), blob)
+    [location] = Plug.Conn.get_resp_header(request(:get, url), "location")
+
+    File.write!(Disk.path_for(blob.key), "partial")
+    response = request(:get, location)
+    assert response.status == 404
+    refute response.resp_body =~ "partial"
+  end
+
   defp request(method, url) do
     "/honu/" <> path = URI.parse(url).path
     Plug.Test.conn(method, "/" <> path) |> Router.call(Router.init([]))

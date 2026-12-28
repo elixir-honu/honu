@@ -1,42 +1,32 @@
 defmodule Honu.Attachments.UploadTest do
-  # Tests change the shared storage config.
-  use HonuTest.DataCase, async: false
+  use HonuTest.DataCase, async: true
 
-  import ExUnit.CaptureLog
+  import Ecto.Changeset
+  import Honu.Changeset, only: [cast_attachment: 2, cast_attachment: 3, put_attachment: 4]
   import HonuTest.SchemaFixtures
 
-  alias Honu.Attachments
-  alias Honu.Attachments.Attachment
   alias Honu.Attachments.Blob
-  alias Honu.Storage
   alias Honu.Storage.Disk
   alias HonuTest.Book
-  alias HonuTest.UploadStorage
+  alias HonuTest.StagingStorage
   alias HonuTest.User
   alias HonuTest.UserAttachment
 
-  @moduletag :capture_log
-
   test "casting and identifying new uploads do not write rows or call storage" do
-    track_uploads()
-
     changeset =
       %User{}
       |> User.changeset(user_attributes(%{"avatar" => upload("avatar.png")}))
-      |> Honu.Changeset.cast_attachment(:avatar, require_detected_type: true)
-      |> Honu.Changeset.put_attachment(:documents, [upload("file.png")],
-        require_detected_type: true
-      )
+      |> cast_attachment(:avatar, require_detected_type: true)
+      |> put_attachment(:documents, [upload("file.png")], require_detected_type: true)
 
     assert changeset.valid?
-    refute_received {:put, _}
-    refute_received {:delete, _}
     refute Repo.exists?(Blob)
     refute Repo.exists?(User)
     refute Repo.exists?(UserAttachment)
+    assert get_field(changeset, :avatar).blob.key == nil
   end
 
-  test "the existing upload helper persists the type identified from the file" do
+  test "the saved blob uses the type identified from the file" do
     file = %{upload("avatar.jpg") | content_type: "image/jpeg"}
     user = user_with_attachments_fixture(%{"avatar" => file})
 
@@ -47,7 +37,6 @@ defmodule Honu.Attachments.UploadTest do
   test "editing a returned record writes only newly supplied files" do
     book = book_fixture()
     [first, second] = book.pages
-    track_uploads()
 
     attrs = %{
       "pages" => [
@@ -57,13 +46,12 @@ defmodule Honu.Attachments.UploadTest do
       ]
     }
 
-    assert {:ok, %{record: updated}} =
-             Attachments.update_record_with_attachment(
-               {book, &Book.changeset_with_attachments/2},
-               attrs,
-               [:pages]
-             )
-             |> Repo.transact()
+    assert {:ok, updated} =
+             book
+             |> Book.changeset(attrs)
+             |> cast_attachment(:pages)
+             |> track_uploads()
+             |> Repo.update()
 
     assert [kept_first, kept_second, added] = updated.pages
     assert kept_first.blob_id == first.blob_id
@@ -71,6 +59,7 @@ defmodule Honu.Attachments.UploadTest do
     assert_received {:put, %Blob{filename: "added.png"}}
     refute_received {:put, _}
     refute Map.has_key?(added.blob, :path)
+    assert Honu.attached?(added)
   end
 
   test "an attachment changeset can discard extra form fields without losing the file" do
@@ -78,65 +67,57 @@ defmodule Honu.Attachments.UploadTest do
       UserAttachment.changeset(attachment, Map.take(params, ["name", "blob"]))
     end
 
-    user_changeset = fn user, attrs ->
-      user
-      |> User.changeset(attrs)
-      |> Attachment.attachments_changeset(attrs, avatar: avatar_changeset)
-    end
+    attrs = user_attributes(%{"avatar" => %{"file" => upload("avatar.png"), "extra" => "value"}})
 
-    attrs = user_attributes(%{"avatar" => upload("avatar.png")})
-
-    assert {:ok, %{record: user}} =
-             Attachments.create_record_with_attachment({%User{}, user_changeset}, attrs, [:avatar])
-             |> Repo.transact()
+    assert {:ok, user} =
+             %User{}
+             |> User.changeset(attrs)
+             |> cast_attachment(:avatar, with: avatar_changeset)
+             |> Honu.upload()
+             |> Repo.insert()
 
     assert_blob(user.avatar.blob)
   end
 
-  test "a failed upload stops the list and undoes new writes across associations" do
-    track_uploads()
-
+  test "a collision stops the batch and leaves earlier files staged across associations" do
     attrs =
       user_attributes(%{
         "avatar" => upload("avatar.png"),
         "documents" => [upload("first.png"), upload("taken.png"), upload("last.png")]
       })
 
-    assert {:error, :upload, record, %{record: record}} = create_user(attrs)
-    [first, taken, last] = record.documents
-    assert first.blob.filename == "first.png"
-    assert last.blob.filename == "last.png"
+    assert {:error, rejected} = create_user(attrs)
+    assert {"could not upload file", _} = rejected.errors[:documents]
+    assert_received {:put, %Blob{filename: "avatar.png"} = avatar}
+    assert_received {:put, %Blob{filename: "first.png"} = first}
+    assert_received {:put, %Blob{filename: "taken.png"} = taken}
+    refute_received {:put, _}
 
-    for blob <- [record.avatar.blob, first.blob] do
-      assert_received {:put, ^blob}
-      assert_received {:delete, ^blob}
-      refute Disk.exists?(blob)
-      refute Repo.get(Blob, blob.id)
+    for blob <- [avatar, first] do
+      assert Repo.get!(Blob, blob.id).status == :staged
+      assert Disk.exists?(blob)
     end
 
-    assert_received {:put, %Blob{filename: "taken.png"}}
-    refute_received {:put, _}
-    refute_received {:delete, _}
-    assert File.read!(Disk.path_for(taken.blob.key)) == "original"
-    refute Repo.get(User, record.id)
+    assert File.read!(Disk.path_for(taken.key)) == "original"
+    refute Repo.get(Blob, taken.id)
+    refute Repo.exists?(User)
   end
 
   test "a failed first attachment skips later associations and deletes nothing" do
-    track_uploads()
-
     attrs =
       user_attributes(%{"avatar" => upload("taken.png"), "documents" => [upload("later.png")]})
 
-    assert {:error, :upload, _, _} = create_user(attrs)
-    assert_received {:put, %Blob{filename: "taken.png"}}
+    assert {:error, rejected} = create_user(attrs)
+    assert {"could not upload file", _} = rejected.errors[:avatar]
+    assert_received {:put, %Blob{filename: "taken.png"} = taken}
     refute_received {:put, _}
-    refute_received {:delete, _}
+    assert File.read!(Disk.path_for(taken.key)) == "original"
+    refute Repo.exists?(Blob)
   end
 
   test "a rejected edit keeps both reused pages and replaced files" do
     book = book_fixture()
     [kept, replaced] = book.pages
-    track_uploads()
 
     attrs = %{
       "title" => "Rejected",
@@ -147,77 +128,101 @@ defmodule Honu.Attachments.UploadTest do
       }
     }
 
-    result =
-      Attachments.update_record_with_attachment(
-        {book, &Book.changeset_with_attachments/2},
-        attrs,
-        [:pages]
-      )
-      |> Repo.transact()
+    assert {:error, rejected} =
+             book
+             |> Book.changeset(attrs)
+             |> cast_attachment(:pages)
+             |> track_uploads()
+             |> Repo.update()
 
-    assert {:error, :upload, _, _} = result
+    assert {"could not upload file", _} = rejected.errors[:pages]
     assert_received {:put, %Blob{filename: "new.png"} = new}
     assert_received {:put, %Blob{filename: "taken.png"}}
     refute_received {:put, _}
-    assert_received {:delete, ^new}
-    refute_received {:delete, _}
-    refute Disk.exists?(new)
+    assert Disk.exists?(new)
+    assert Repo.get!(Blob, new.id).status == :staged
     assert Repo.get!(Book, book.id).title == book.title
     assert_blob(kept.blob)
     assert_blob(replaced.blob)
   end
 
-  test "a raised storage error rolls back earlier writes and propagates" do
-    track_uploads()
-
+  test "an adapter exception leaves the reserved key and previous uploads identifiable" do
     attrs =
       user_attributes(%{"avatar" => upload("avatar.png"), "documents" => [upload("raise.png")]})
 
-    assert_raise RuntimeError, "upload failed", fn -> create_user(attrs) end
+    assert {:error, rejected} = create_user(attrs)
+    assert {"could not upload file", _} = rejected.errors[:documents]
     assert_received {:put, %Blob{filename: "avatar.png"} = avatar}
-    assert_received {:delete, ^avatar}
-    refute Disk.exists?(avatar)
-    refute Repo.get(Blob, avatar.id)
+    assert_received {:put, %Blob{filename: "raise.png"} = failed}
+    assert Disk.exists?(avatar)
+    assert Repo.get!(Blob, avatar.id).status == :staged
+    reservation = Repo.get!(Blob, failed.id)
+    assert reservation.status == :uploading
+    assert reservation.operation_id == failed.operation_id
+    refute Repo.exists?(User)
   end
 
-  test "cleanup errors are reported without masking the upload failure or skipping other files" do
-    track_uploads()
-
+  test "a later database failure leaves all the verified files staged" do
     attrs =
       user_attributes(%{
         "avatar" => upload("avatar.png"),
-        "documents" => Enum.map(~w(undeletable.png raise-on-delete.png taken.png), &upload/1)
+        "documents" => [upload("one.png"), upload("two.png")]
       })
 
-    log =
-      capture_log(fn ->
-        assert {:error, :upload, _, _} = create_user(attrs)
-      end)
+    changeset =
+      %User{}
+      |> User.changeset(attrs)
+      |> cast_attachment(:avatar)
+      |> cast_attachment(:documents)
+      |> track_uploads()
 
-    assert log =~ "delete failed"
-    assert log =~ "delete raised"
-    assert_received {:delete, %Blob{filename: "avatar.png"} = avatar}
-    refute Disk.exists?(avatar)
-  end
+    assert {:error, :undo} =
+             Repo.transact(fn ->
+               assert {:ok, _} = Repo.insert(changeset)
+               {:error, :undo}
+             end)
 
-  defp track_uploads do
-    config = Application.fetch_env!(:honu, Storage)
-    on_exit(fn -> Application.put_env(:honu, Storage, config) end)
+    refute Repo.exists?(User)
+    assert Repo.aggregate(Blob, :count) == 3
 
-    Application.put_env(
-      :honu,
-      Storage,
-      Keyword.merge(config, storage: UploadStorage, test_pid: self())
-    )
+    for blob <- Repo.all(Blob) do
+      assert blob.status == :staged
+      assert Disk.exists?(blob)
+    end
   end
 
   defp create_user(attrs) do
-    Attachments.create_record_with_attachment(
-      {%User{}, &User.changeset_with_attachments/2},
-      attrs,
-      User.attachments()
-    )
-    |> Repo.transact()
+    %User{}
+    |> User.changeset(attrs)
+    |> cast_attachment(:avatar)
+    |> cast_attachment(:documents)
+    |> track_uploads()
+    |> Repo.insert()
+  end
+
+  defp track_uploads(changeset) do
+    owner = self()
+
+    put = fn blob, upload, opts ->
+      send(owner, {:put, blob})
+
+      case blob.filename do
+        "taken.png" ->
+          path = Disk.path_for(blob.key, opts)
+          File.mkdir_p!(Path.dirname(path))
+          File.write!(path, "original")
+
+        "raise.png" ->
+          raise "upload failed"
+
+        _ ->
+          :ok
+      end
+
+      Disk.put(blob, upload, opts)
+    end
+
+    Honu.upload(changeset, storage: StagingStorage, storage_opts: [put: put])
   end
 
   defp upload(filename) do

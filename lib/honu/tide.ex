@@ -12,7 +12,7 @@ defmodule Honu.Tide do
   @doc """
   Purges blobs marked strictly before a single UTC cutoff.
 
-  Use `:retention_seconds` (default 0) or an explicit `:older_than` NaiveDateTime.
+  Use `:retention_seconds` (default 0) or an explicit UTC `DateTime` for `:older_than`.
   The `:batch_size` (default 100) bounds the number of blobs read at once.
   Each deletion commits separately with a storage error leaving that blob marked for
   the next run and not preventing other deletions.
@@ -57,7 +57,11 @@ defmodule Honu.Tide do
   end
 
   defp candidates(repo, cutoff, batch_size) do
-    query = from b in Blob, where: b.deleted_at < ^cutoff, order_by: b.id, limit: ^batch_size
+    query =
+      from b in Blob,
+        where: b.status == :deleted and b.deleted_at < ^cutoff,
+        order_by: b.id,
+        limit: ^batch_size
 
     # Advance past failures as well as successes. Offsets would skip rows as we delete.
     Stream.unfold(nil, fn cursor ->
@@ -73,26 +77,28 @@ defmodule Honu.Tide do
 
   defp cutoff(opts) do
     case {Keyword.fetch(opts, :older_than), Keyword.fetch(opts, :retention_seconds)} do
-      {{:ok, %NaiveDateTime{} = cutoff}, :error} ->
+      {{:ok, %DateTime{time_zone: "Etc/UTC"} = cutoff}, :error} ->
         cutoff
 
       {:error, :error} ->
-        NaiveDateTime.utc_now()
+        DateTime.utc_now()
 
       {:error, {:ok, seconds}} when is_integer(seconds) and seconds >= 0 ->
-        NaiveDateTime.add(NaiveDateTime.utc_now(), -seconds, :second)
+        DateTime.add(DateTime.utc_now(), -seconds, :second)
 
       _ ->
-        raise ArgumentError, "use either a UTC older_than or non-negative retention_seconds"
+        raise ArgumentError,
+              "use either a UTC DateTime for :older_than or non-negative :retention_seconds"
     end
   end
 
   defp purge_blob(repo, storage, blob) do
     # Claim the exact deletion mark in the same transaction as the storage call.
-    # A restored, re-marked or concurrently removed blob no longer matches.
     query =
       from b in Blob,
-        where: b.id == ^blob.id and b.key == ^blob.key and b.deleted_at == ^blob.deleted_at
+        where:
+          b.status == :deleted and b.id == ^blob.id and b.key == ^blob.key and
+            b.deleted_at == ^blob.deleted_at
 
     repo.transact(fn ->
       case repo.delete_all(query) do

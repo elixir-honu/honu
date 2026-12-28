@@ -14,7 +14,7 @@ defmodule HonuTest.BookAttachment do
 
     field :page_number, :integer
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc false

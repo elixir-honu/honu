@@ -12,7 +12,11 @@ defmodule Honu do
   stops the batch. Earlier staged files remain eligible for expiry.
 
   The database prefix defaults to the parent's prefix. Accepts the same
-  options as `upload_blob/2`.
+  options as `upload_blob/2`. Save the returned changeset with the same
+  repo and prefix.
+
+  Saving the parent attaches the staged files. If the transaction rolls
+  back, the files remain staged.
   """
   @spec upload(Ecto.Changeset.t(), keyword()) :: Ecto.Changeset.t()
   defdelegate upload(changeset, opts \\ []), to: Honu.Changeset
@@ -41,14 +45,43 @@ defmodule Honu do
   defdelegate read_blob(blob, opts \\ []), to: Blob, as: :read
 
   @doc """
-  Appends a stored blob to a collection without loading its existing rows.
+  Checks the loaded status without reading storage or querying the database.
+  A collection qualifies when any member has an attached blob.
+  Preload the blob association before checking an existing attachment.
+  Use `read_blob/2` to check the current row before reading the file.
+  """
+  @spec attached?(term()) :: boolean()
+  def attached?(%Blob{status: :attached}), do: true
+  def attached?(%{blob: %Blob{} = blob}), do: attached?(blob)
+  def attached?(list) when is_list(list), do: Enum.any?(list, &attached?/1)
+  def attached?(_), do: false
+
+  @doc """
+  Removes a persisted attachment and marks its blob for later cleanup.
+
+  Authorize the parent and load the attachment through its association.
+  For an edit form, match both the attachment and blob IDs shown on the form.
+  No blob preload is needed. The delete checks those IDs, the parent and
+  the field together. A missing or replaced attachment returns
+  `{:error, :stale}`.
+
+  Returns `{:ok, deleted_attachment}` on success. Both changes roll back
+  with the caller's transaction. Uses the attachment's database prefix and
+  the configured storage repo unless you pass `:repo`.
+  """
+  @spec detach(struct(), keyword()) :: {:ok, struct()} | {:error, :stale}
+  defdelegate detach(attachment, opts \\ []), to: Honu.Attachments
+
+  @doc """
+  Appends a staged blob to a collection without loading its existing rows.
   Returns a child changeset for insertion.
 
       book
       |> Honu.build_attachment(:pages, blob, page_number: 3)
       |> Repo.insert()
 
-  The parent and blob must already be saved. Honu sets the association name,
+  Pass a saved parent and the blob returned by `upload_blob/2`.
+  Insert with the same repo and prefix. Honu sets the association name,
   owner and blob. The attachment schema validates the remaining attributes.
   To replace a single attachment, preload it and use
   `Honu.Changeset.put_attachment/3` on the parent changeset.

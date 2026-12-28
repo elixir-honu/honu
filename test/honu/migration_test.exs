@@ -126,7 +126,12 @@ defmodule Honu.MigrationTest do
       refute text =~ "HonuTest.Book"
       refute text =~ "__schema__"
       assert version(prefix) == 1
-      [{module, _}] = Code.compile_file(path)
+      assert text =~ "defmodule HonuTest.Repo.Migrations.UpgradeHonuToV3"
+
+      isolated =
+        String.replace(text, "HonuTest.Repo.Migrations.", "HonuTest.GeneratedMigrations.")
+
+      [{module, _}] = Code.compile_string(isolated, path)
 
       on_exit(fn ->
         :code.delete(module)
@@ -169,7 +174,7 @@ defmodule Honu.MigrationTest do
       assert :ok = Migrator.up(Repo, 3, migration, opts)
       assert :ok = Migrator.up(Repo, 4, migration, opts)
       for table <- ["honu_blobs" | Map.keys(@tables)], do: assert(version(prefix, table) == 2)
-      assert version("public") == 1
+      assert version("public") == 3
 
       assert :ok = Migrator.down(Repo, 4, migration, opts)
       assert :ok = Migrator.down(Repo, 3, migration, opts)

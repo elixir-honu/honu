@@ -1,9 +1,10 @@
 defmodule HonuWeb.Storage do
   alias Honu.Attachments.Blob
+  alias Honu.Attachments.BlobQuery
 
   @type option :: {atom(), any()}
 
-  @callback url(Blob.t(), [option]) :: {:ok, String.t()} | {:error, String.t()}
+  @callback url(Plug.Conn.t(), Blob.t()) :: String.t()
   # @callback url_for_direct_upload() :: {:ok, String.t()} | {:error, String.t()}
   # @callback headers_for_direct_upload() :: {:ok, map()} | {:error, String.t()}
 
@@ -74,41 +75,37 @@ defmodule HonuWeb.Storage do
     }
   end
 
-  def decode_verified_key(encoded_key, purpose \\ "blob_id") do
-    token =
-      encoded_key
-      |> String.split("--")
-      |> List.first()
-      |> Base.url_decode64!()
-
-    case verify_token(token, purpose) do
-      {:ok, map} -> {:ok, map}
-      {:error, _} -> {:error, "Expired"}
+  def find_signed(signed_blob_id) do
+    with {:ok, key} when is_binary(key) <- verify(signed_blob_id, permanent_opts()),
+         %Blob{} = blob <- BlobQuery.attached_by_key(config!(:repo), key) do
+      {:ok, blob}
+    else
+      _ -> :error
     end
   end
 
-  def find_signed(signed_blob_id, purpose \\ "blob_id", opts \\ []) do
-    token =
-      signed_blob_id
-      |> String.split("--")
-      |> List.first()
-      |> Base.url_decode64!()
-
-    case verify_token(token, purpose, opts) do
-      {:ok, key} ->
-        {:ok, Honu.Attachments.get_attachment_by_key!(key, config!(:repo))}
-
-      {:error, _} ->
-        {:error, "Expired"}
+  def find_disk(encoded_key) do
+    with {:ok, %{key: key, disposition: %{disposition: _, filename: _} = disposition}}
+         when is_binary(key) <- verify(encoded_key, []),
+         %Blob{} = blob <- BlobQuery.attached_by_key(config!(:repo), key) do
+      {:ok, blob, disposition}
+    else
+      _ -> :error
     end
   end
 
-  defp verify_token(token, purpose, opts \\ []) do
-    HonuWeb.Token.verify(
-      HonuWeb.Storage.config!(:secret_key_base),
-      purpose,
-      token,
-      Keyword.merge(default_crypto_opts(), opts)
-    )
+  defp verify(encoded, opts) do
+    with [data, digest] <- :binary.split(encoded, "--"),
+         true <- Plug.Crypto.secure_compare(digest, generate_digest(data)),
+         {:ok, token} <- Base.url_decode64(data) do
+      HonuWeb.Token.verify(
+        config!(:secret_key_base),
+        "blob_id",
+        token,
+        Keyword.merge(default_crypto_opts(), opts)
+      )
+    else
+      _ -> :error
+    end
   end
 end

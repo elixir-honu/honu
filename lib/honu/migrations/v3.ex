@@ -20,6 +20,7 @@ defmodule Honu.Migrations.V3 do
 
     if to == 3 do
       OwnershipAudit.check!(repo, prefix, tables, links, :up)
+      upgrade_timestamp_precision(repo, prefix, names)
       install(repo, prefix, names)
 
       for {name, fields} <- tables do
@@ -43,6 +44,31 @@ defmodule Honu.Migrations.V3 do
       """)
 
       Catalog.verify!(repo, prefix, names, to)
+    end
+  end
+
+  defp upgrade_timestamp_precision(repo, prefix, names) do
+    columns =
+      repo.query!(
+        """
+        SELECT table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = $1 AND table_name = ANY($2)
+          AND data_type = 'timestamp without time zone' AND datetime_precision < 6
+          AND (column_name IN ('inserted_at', 'updated_at')
+               OR (table_name = 'honu_blobs' AND column_name = 'deleted_at'))
+        ORDER BY table_name, column_name
+        """,
+        [prefix, [@blobs | names]]
+      )
+
+    for {table, fields} <- Enum.group_by(columns.rows, &hd/1, &List.last/1) do
+      changes =
+        Enum.map_join(fields, ", ", fn field ->
+          "ALTER COLUMN #{identifier(field)} TYPE timestamp without time zone"
+        end)
+
+      repo.query!("ALTER TABLE #{qualified(prefix, table)} #{changes}")
     end
   end
 
@@ -199,7 +225,7 @@ defmodule Honu.Migrations.V3 do
     end
   end
 
-  defp index(name, suffix) do
+  def index(name, suffix) do
     index = "#{name}_honu_#{suffix}"
 
     if byte_size(index) > 63 do

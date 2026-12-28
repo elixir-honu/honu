@@ -1,15 +1,10 @@
-defmodule Honu.Attachments.Reservation do
+defmodule Honu.Attachments.BlobReservation do
   @moduledoc false
 
   import Ecto.Query
+  import Honu.Attachments.BlobQuery, only: [database_now: 0]
 
   alias Honu.Attachments.Blob
-
-  defmacrop database_now do
-    quote do
-      fragment("timezone('UTC', clock_timestamp())")
-    end
-  end
 
   defmacrop deadline(seconds) do
     quote do
@@ -58,8 +53,6 @@ defmodule Honu.Attachments.Reservation do
   end
 
   def complete(repo, blob, ttl) do
-    fields = Blob.__schema__(:fields)
-
     query =
       from b in live(blob),
         update: [
@@ -70,11 +63,11 @@ defmodule Honu.Attachments.Reservation do
             updated_at: database_now()
           ]
         ],
-        select: struct(b, ^fields)
+        select: b
 
     case repo.update_all(query, []) do
       {1, [staged]} ->
-        {:ok, staged}
+        {:ok, Ecto.put_meta(staged, context: {:honu, repo, repo.get_dynamic_repo()})}
 
       {0, _} ->
         mark_late_upload(repo, blob)
@@ -114,20 +107,4 @@ defmodule Honu.Attachments.Reservation do
         b.id == ^blob.id and b.key == ^blob.key and b.status == :uploading and
           b.operation_id == ^blob.operation_id
   end
-
-  def readable(repo, %Blob{id: id, key: key}, prefix) when is_binary(id) and is_binary(key) do
-    fields = Blob.__schema__(:fields)
-
-    query =
-      from b in Blob,
-        where: b.id == ^id and b.key == ^key,
-        where:
-          b.status == :attached or
-            (b.status == :staged and b.expires_at > database_now()),
-        select: struct(b, ^fields)
-
-    repo.one(query, prefix: prefix)
-  end
-
-  def readable(_repo, _blob, _prefix), do: nil
 end

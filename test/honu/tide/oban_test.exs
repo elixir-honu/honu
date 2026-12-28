@@ -9,8 +9,8 @@ defmodule Honu.Tide.ObanTest do
   alias Honu.Tide
 
   test "one job purges all eligible batches and respects retention" do
-    old = for _ <- 1..3, do: blob_fixture(%{deleted_at: ~N[2020-01-01 00:00:00]})
-    recent = blob_fixture(%{deleted_at: NaiveDateTime.utc_now(:second)})
+    old = for _ <- 1..3, do: deleted_blob_fixture(~U[2020-01-01 00:00:00.000000Z])
+    recent = deleted_blob_fixture(DateTime.utc_now())
 
     assert :ok = perform_job(Tide.Oban, %{batch_size: 1, retention_seconds: 3600})
     assert_marked_for_deletion(recent)
@@ -22,7 +22,7 @@ defmodule Honu.Tide.ObanTest do
   end
 
   test "storage failures are returned for Oban to retry" do
-    blob = blob_fixture(%{deleted_at: ~N[2020-01-01 00:00:00]})
+    blob = deleted_blob_fixture(~U[2020-01-01 00:00:00.000000Z])
     path = Disk.path_for(blob.key)
     File.rm!(path)
     File.mkdir!(path)

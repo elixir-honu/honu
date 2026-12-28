@@ -14,7 +14,7 @@ defmodule HonuWeb.Storage.S3 do
     metadata = AWS.S3.metadata()
     host = build_host(client, metadata, [])
     url = client |> build_uri(host, blob.key) |> to_string()
-    now = NaiveDateTime.utc_now()
+    now = DateTime.utc_now()
 
     :aws_signature.sign_v4_query_params(
       client.access_key_id,

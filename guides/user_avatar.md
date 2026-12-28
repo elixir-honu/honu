@@ -10,7 +10,7 @@ defmodule MyApp.Accounts.User do
   schema "users" do
     field :username, :string
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 end
 ```
@@ -39,25 +39,6 @@ def change do
 end
 ```
 
-### Manual setup for Honu 0.3.x
-
-Create the attachment table for the user schema.
-
-```bash
-mix ecto.gen.migration create_user_attachments
-```
-
-```elixir
-defmodule MyApp.Repo.Migrations.CreateUserAttachments do
-  use Ecto.Migration
-  require Honu.Migration
-
-  def change do
-    Honu.Migration.create_attachments_table(MyApp.Accounts.User)
-  end
-end
-```
-
 ### Attachment schema
 
 Create the module for the attachment table.
@@ -76,7 +57,7 @@ defmodule MyApp.Attachments.UserAttachment do
     belongs_to :blob, Blob
     belongs_to :record, User, type: :integer
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc false
@@ -89,10 +70,10 @@ defmodule MyApp.Attachments.UserAttachment do
 end
 ```
 
-In order to guarantee referential integrity, an intermediary table for each module is created.
-It is also possible to leverage this to introduce more attributes in the intermediary table, without having to create a new representation.
+### Cast and save an avatar
 
-Having created the intermediary table, it is now possible to add the attachment attributes to the initial user schema.
+Declare the association on the parent. The attachment table can also hold
+application fields such as the display order for a collection.
 
 For this example, a user only was one avatar.
 
@@ -100,61 +81,57 @@ For this example, a user only was one avatar.
 defmodule MyApp.Accounts.User do
   use Ecto.Schema
   use Honu.Schema
+
   import Ecto.Changeset
+  import Honu.Changeset, only: [cast_attachment: 2]
+
   alias MyApp.Attachments.UserAttachment
-  alias Honu.Attachments.Attachment
 
   schema "users" do
     field :username, :string
 
     has_one_attached :avatar, UserAttachment
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 
-  def attachments do
-    [:avatar]
-  end
-
-  @doc false
   def changeset(user, attrs) do
     user
     |> cast(attrs, [:username])
     |> validate_required([:username])
-  end
-
-  def changeset_with_attachments(user, attrs) do
-    user
-    |> changeset(attrs)
-    |> Attachment.attachments_changeset(attrs, [{:avatar, &UserAttachment.changeset/2}])
+    |> cast_attachment(:avatar)
   end
 end
 ```
 
-Finally it's possible to create a user with an avatar with the following function.
+In the accounts context, stage the files from the validated form before saving.
 
 ```elixir
-def create_user_with_attachments(attrs \\ %{}) do
-  case Attachments.attachments_names(attrs, User.attachments()) do
-    [] ->
-      create_user(attrs)
+def create_user(attrs) do
+  %User{}
+  |> User.changeset(attrs)
+  |> Honu.upload()
+  |> Repo.insert()
+end
 
-    attn ->
-      Attachments.create_record_with_attachment(
-        {%User{}, &User.changeset_with_attachments/2},
-        attrs,
-        attn
-      )
-      |> Repo.transaction()
-  end
+def update_user(user, attrs) do
+  user
+  |> Repo.preload(avatar: :blob)
+  |> User.changeset(attrs)
+  |> Honu.upload()
+  |> Repo.update()
 end
 ```
 
+Forms supply a `Plug.Upload`. For a trusted local file, use
+`Honu.Changeset.put_attachment/3` instead.
+
 ```elixir
-{:ok, user} = MyApp.Accounts.create_user_with_attachments(%{
-  "username" => "user123",
-  "avatar" => %{"file" => "/path/to/image"}
-})
+%User{}
+|> User.changeset(%{username: "user123"})
+|> Honu.Changeset.put_attachment(:avatar, "/path/to/image.png")
+|> Honu.upload()
+|> Repo.insert()
 ```
 
 It's also possible to create a user with an avatar in a form:
@@ -181,7 +158,7 @@ It's also possible to create a user with an avatar in a form:
 </.form>
 ```
 
-And if the /honu scope is being used, it's also possible to show it's avatar with the included helper function as long as the avatar and it's corresponding blob are preloaded.
+If the serving router is mounted at `/honu`, use the URL helper after loading the avatar with `Repo.preload(user, avatar: :blob)`.
 
 ```elixir
 <h1>Show User</h1>
@@ -195,7 +172,7 @@ And if the /honu scope is being used, it's also possible to show it's avatar wit
 
   <li>
     <strong>Avatar:</strong>
-    <%= if @user.avatar do %>
+    <%= if Honu.attached?(@user.avatar) do %>
       <%= img_tag(HonuWeb.StorageHelpers.blob_url(@conn, @user.avatar.blob)) %>
     <% end %>
   </li>

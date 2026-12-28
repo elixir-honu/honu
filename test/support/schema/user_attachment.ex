@@ -12,7 +12,7 @@ defmodule HonuTest.UserAttachment do
     belongs_to :blob, Blob
     belongs_to :record, User, type: :integer
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc false

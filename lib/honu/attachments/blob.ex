@@ -2,7 +2,8 @@ defmodule Honu.Attachments.Blob do
   use Ecto.Schema
   import Ecto.Changeset
 
-  alias Honu.Attachments.Reservation
+  alias Honu.Attachments.BlobQuery
+  alias Honu.Attachments.BlobReservation
   alias Honu.Storage
   alias Honu.Upload
 
@@ -13,15 +14,16 @@ defmodule Honu.Attachments.Blob do
           status: status() | nil,
           operation_id: Ecto.UUID.t() | nil,
           attachment_type: String.t() | nil,
-          expires_at: NaiveDateTime.t() | nil,
+          expires_at: DateTime.t() | nil,
           key: String.t(),
           filename: String.t(),
           content_type: String.t() | nil,
           metadata: map() | nil,
           byte_size: non_neg_integer(),
           checksum: String.t(),
-          deleted_at: NaiveDateTime.t() | nil,
-          inserted_at: NaiveDateTime.t()
+          deleted_at: DateTime.t() | nil,
+          inserted_at: DateTime.t() | nil,
+          updated_at: DateTime.t() | nil
         }
 
   @primary_key {:id, :binary_id, autogenerate: true}
@@ -33,17 +35,15 @@ defmodule Honu.Attachments.Blob do
     field :metadata, :map
     field :byte_size, :integer
     field :checksum, :string
-    field :deleted_at, :naive_datetime
+    field :deleted_at, :utc_datetime_usec
 
-    field :status, Ecto.Enum,
-      values: [:uploading, :staged, :attached, :deleted, :purging],
-      load_in_query: false
+    field :status, Ecto.Enum, values: [:uploading, :staged, :attached, :deleted, :purging]
 
-    field :operation_id, Ecto.UUID, load_in_query: false
-    field :attachment_type, :string, load_in_query: false
-    field :expires_at, :naive_datetime_usec, load_in_query: false
+    field :operation_id, Ecto.UUID
+    field :attachment_type, :string
+    field :expires_at, :utc_datetime_usec
 
-    timestamps()
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc false
@@ -56,21 +56,6 @@ defmodule Honu.Attachments.Blob do
       raise ArgumentError,
             "cannot save an unstaged Honu upload. Stage the file before saving the changeset"
     end)
-  end
-
-  def changeset(blob, attrs) do
-    blob
-    |> cast(attrs, [
-      :key,
-      :filename,
-      :byte_size,
-      :checksum,
-      :content_type,
-      :metadata,
-      :deleted_at
-    ])
-    |> validate_required([:key, :filename, :byte_size, :checksum])
-    |> unique_constraint(:key)
   end
 
   @doc "Builds blob attributes from a normalized upload, excluding the source and local path."
@@ -111,7 +96,7 @@ defmodule Honu.Attachments.Blob do
     ttl = seconds!(opts, :staged_ttl_seconds)
 
     with {:ok, upload, attrs} <- prepare_upload(source),
-         {:ok, blob} <- Reservation.reserve(repo, opts[:prefix], attrs, lease) do
+         {:ok, blob} <- BlobReservation.reserve(repo, opts[:prefix], attrs, lease) do
       storage_opts = Keyword.put(storage_opts, :operation_id, blob.operation_id)
 
       task =
@@ -121,10 +106,10 @@ defmodule Honu.Attachments.Blob do
 
       case await_upload(task, repo, blob, lease) do
         {:ok, %__MODULE__{key: key}} when key == blob.key ->
-          Reservation.complete(repo, blob, ttl)
+          BlobReservation.complete(repo, blob, ttl)
 
         {:error, {:storage, :put, :already_exists}} = error ->
-          Reservation.abandon_collision(repo, blob)
+          BlobReservation.abandon_collision(repo, blob)
           error
 
         {:error, _} = error ->
@@ -185,7 +170,7 @@ defmodule Honu.Attachments.Blob do
   end
 
   defp renew_or_stop(task, repo, blob, lease) do
-    case Reservation.renew(repo, blob, lease) do
+    case BlobReservation.renew(repo, blob, lease) do
       :ok ->
         :ok
 
@@ -215,7 +200,7 @@ defmodule Honu.Attachments.Blob do
     storage = Storage.config!(:storage, opts)
     storage_opts = storage_opts!(opts)
 
-    case Reservation.readable(repo, blob, opts[:prefix]) do
+    case BlobQuery.readable(repo, blob, opts[:prefix]) do
       nil -> {:error, :not_found}
       current -> storage_call(:read, fn -> storage.read(current, storage_opts) end)
     end

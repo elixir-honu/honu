@@ -11,6 +11,12 @@ defmodule Honu.Attachments.BlobQuery do
     end
   end
 
+  defmacro deadline(seconds) do
+    quote do
+      fragment("? + ? * interval '1 second'", database_now(), type(^unquote(seconds), :integer))
+    end
+  end
+
   def attached_by_key(repo, key) do
     repo.get_by(Blob, key: key, status: :attached)
   end

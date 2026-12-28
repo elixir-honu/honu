@@ -19,6 +19,7 @@ defmodule HonuTest.ClaimingRepo do
     blobs
   end
 
-  defdelegate transact(fun), to: Repo
-  defdelegate delete_all(query), to: Repo
+  defdelegate in_transaction?(), to: Repo
+  defdelegate one!(query), to: Repo
+  defdelegate update_all(query, updates), to: Repo
 end

@@ -101,7 +101,7 @@ defmodule Honu.Attachments.Blob do
 
       task =
         Task.async(fn ->
-          storage_call(:put, fn -> storage.put(blob, upload, storage_opts) end)
+          Storage.call(:put, fn -> storage.put(blob, upload, storage_opts) end)
         end)
 
       case await_upload(task, repo, blob, lease) do
@@ -202,20 +202,7 @@ defmodule Honu.Attachments.Blob do
 
     case BlobQuery.readable(repo, blob, opts[:prefix]) do
       nil -> {:error, :not_found}
-      current -> storage_call(:read, fn -> storage.read(current, storage_opts) end)
+      current -> Storage.call(:read, fn -> storage.read(current, storage_opts) end)
     end
-  end
-
-  defp storage_call(action, fun) do
-    case fun.() do
-      {:ok, _} = result -> result
-      {:error, reason} when is_atom(reason) -> {:error, {:storage, action, reason}}
-      {:error, {:http, code}} when is_integer(code) -> {:error, {:storage, action, {:http, code}}}
-      _ -> {:error, {:storage, action, :failed}}
-    end
-  rescue
-    _ -> {:error, {:storage, action, :failed}}
-  catch
-    :exit, _ -> {:error, {:storage, action, :interrupted}}
   end
 end

@@ -11,8 +11,27 @@ defmodule Honu.Tide.ObanTest do
   test "one job purges all eligible batches and respects retention" do
     old = for _ <- 1..3, do: deleted_blob_fixture(~U[2020-01-01 00:00:00.000000Z])
     recent = deleted_blob_fixture(DateTime.utc_now())
+    staged = blob_fixture()
 
-    assert :ok = perform_job(Tide.Oban, %{batch_size: 1, retention_seconds: 3600})
+    abandoned =
+      deleted_blob_fixture(DateTime.utc_now())
+      |> Ecto.Changeset.change(
+        status: :purging,
+        operation_id: Ecto.UUID.generate(),
+        expires_at: ~U[2020-01-01 00:00:00.000000Z]
+      )
+      |> Repo.update!()
+
+    assert :ok =
+             perform_job(Tide.Oban, %{
+               batch_size: 1,
+               retention_seconds: 3600,
+               purge_lease_seconds: 60
+             })
+
+    refute Repo.get(Blob, abandoned.id)
+    refute Disk.exists?(abandoned)
+    assert_blob(staged)
     assert_marked_for_deletion(recent)
 
     for blob <- old do

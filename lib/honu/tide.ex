@@ -1,45 +1,103 @@
 defmodule Honu.Tide do
   @moduledoc """
-  Permanently removes blobs marked for deletion. The host can run this manually,
+  Recovers abandoned uploads and purges files. The host can run this manually,
   supervise `Honu.Tide.GenServer` or schedule `Honu.Tide.Oban`.
   """
 
   import Ecto.Query
+  import Honu.Attachments.BlobQuery, only: [database_now: 0]
 
   alias Honu.Attachments.Blob
-  alias Honu.Storage
+  alias Honu.Attachments.BlobPurge
+  alias Honu.Attachments.BlobReservation
 
-  @doc """
-  Purges blobs marked strictly before a single UTC cutoff.
-
-  Use `:retention_seconds` (default 0) or an explicit UTC `DateTime` for `:older_than`.
-  The `:batch_size` (default 100) bounds the number of blobs read at once.
-  Each deletion commits separately with a storage error leaving that blob marked for
-  the next run and not preventing other deletions.
-  """
-  @spec purge_deleted_blobs(module(), keyword()) ::
+  @type result ::
           {:ok, non_neg_integer()}
           | {:error,
              %{purged: non_neg_integer(), failed: pos_integer(), first_error: {binary(), term()}}}
-  def purge_deleted_blobs(repo, opts \\ []) do
-    opts = Keyword.validate!(opts, [:older_than, :retention_seconds, batch_size: 100])
-    batch_size = opts[:batch_size]
 
-    unless is_integer(batch_size) and batch_size > 0 do
+  @doc """
+  Runs one cleanup pass outside a transaction. Returns the number of purged blobs.
+  A failure includes the first affected blob ID and does not stop later batches.
+
+  Expired staged files and confirmed abandoned uploads enter deletion retention.
+  Missing or unverified uploads stay reserved for another scan or manual review.
+  Purges apply to marks strictly before the UTC cutoff and to expired purge leases.
+
+  Use `:retention_seconds` (default 0) or an explicit UTC `DateTime` for `:older_than`.
+  The `:batch_size` defaults to 100. Accepts `:prefix`, `:purge_lease_seconds`,
+  `:storage` and `:storage_opts` as in `Honu.purge_blob/2`.
+  """
+  @spec run(module(), keyword()) :: result()
+  def run(repo, opts \\ []) do
+    {prefix, opts} = Keyword.pop(opts, :prefix)
+    {size, opts} = Keyword.pop(opts, :batch_size, 100)
+    {retention, opts} = Keyword.split(opts, [:retention_seconds, :older_than])
+
+    unless is_integer(size) and size > 0 do
       raise ArgumentError, "batch_size must be a positive integer"
     end
 
-    cutoff = cutoff(opts)
-    storage = Storage.config!(:storage)
+    cutoff = cutoff(retention)
+    context = BlobPurge.new!([{:repo, repo} | opts])
+    base = from b in Blob, prefix: ^prefix, order_by: b.id, limit: ^size
+    now = now(repo)
 
-    repo
-    |> candidates(cutoff, batch_size)
-    |> Enum.reduce(%{purged: 0, failed: 0, first_error: nil}, fn blob, result ->
-      case purge_blob(repo, storage, blob) do
-        {:ok, :skipped} ->
+    expired = from b in base, where: b.status in [:uploading, :staged] and b.expires_at <= ^now
+    result = scan(expired, context, %{purged: 0, failed: 0, first_error: nil})
+
+    now = now(repo)
+    before = cutoff.(now)
+
+    due =
+      from b in base,
+        where:
+          (b.status == :deleted and b.deleted_at < ^before) or
+            (b.status == :purging and b.expires_at <= ^now)
+
+    case scan(due, context, result) do
+      %{failed: 0, purged: count} -> {:ok, count}
+      result -> {:error, result}
+    end
+  end
+
+  @doc "Runs a full Tide pass. See `run/2`."
+  @spec purge_deleted_blobs(module(), keyword()) :: result()
+  def purge_deleted_blobs(repo, opts \\ []), do: run(repo, opts)
+
+  defp now(repo) do
+    repo.one!(from _ in fragment("SELECT 1"), select: type(database_now(), :utc_datetime_usec))
+  end
+
+  defp cutoff([]), do: & &1
+
+  defp cutoff(older_than: %DateTime{time_zone: "Etc/UTC"} = cutoff), do: fn _ -> cutoff end
+
+  defp cutoff(retention_seconds: seconds) when is_integer(seconds) and seconds >= 0 do
+    fn now -> DateTime.add(now, -seconds, :second) end
+  end
+
+  defp cutoff(_) do
+    raise ArgumentError,
+          "use either a UTC DateTime for :older_than or non-negative :retention_seconds"
+  end
+
+  defp scan(query, context, result) do
+    Stream.unfold(nil, fn cursor ->
+      page = if cursor, do: where(query, [b], b.id > ^cursor), else: query
+
+      case context.repo.all(page) do
+        [] -> nil
+        blobs -> {blobs, List.last(blobs).id}
+      end
+    end)
+    |> Stream.concat()
+    |> Enum.reduce(result, fn blob, result ->
+      case process(context, blob) do
+        :skipped ->
           result
 
-        {:ok, :purged} ->
+        :ok ->
           %{result | purged: result.purged + 1}
 
         {:error, reason} ->
@@ -50,67 +108,21 @@ defmodule Honu.Tide do
           }
       end
     end)
-    |> case do
-      %{failed: 0, purged: count} -> {:ok, count}
-      result -> {:error, result}
+  end
+
+  defp process(context, %Blob{status: :uploading} = blob) do
+    case BlobPurge.upload_status(context, blob) do
+      :owned -> expire(context.repo, blob)
+      {:error, {:storage, :upload_status, reason}} -> {:error, {:upload_status, reason}}
+      status -> {:error, {:upload_status, status}}
     end
   end
 
-  defp candidates(repo, cutoff, batch_size) do
-    query =
-      from b in Blob,
-        where: b.status == :deleted and b.deleted_at < ^cutoff,
-        order_by: b.id,
-        limit: ^batch_size
+  defp process(context, %Blob{status: :staged} = blob), do: expire(context.repo, blob)
+  defp process(context, blob), do: BlobPurge.purge_candidate(context, blob)
 
-    # Advance past failures as well as successes. Offsets would skip rows as we delete.
-    Stream.unfold(nil, fn cursor ->
-      page = if cursor, do: where(query, [b], b.id > ^cursor), else: query
-
-      case repo.all(page) do
-        [] -> nil
-        blobs -> {blobs, List.last(blobs).id}
-      end
-    end)
-    |> Stream.concat()
-  end
-
-  defp cutoff(opts) do
-    case {Keyword.fetch(opts, :older_than), Keyword.fetch(opts, :retention_seconds)} do
-      {{:ok, %DateTime{time_zone: "Etc/UTC"} = cutoff}, :error} ->
-        cutoff
-
-      {:error, :error} ->
-        DateTime.utc_now()
-
-      {:error, {:ok, seconds}} when is_integer(seconds) and seconds >= 0 ->
-        DateTime.add(DateTime.utc_now(), -seconds, :second)
-
-      _ ->
-        raise ArgumentError,
-              "use either a UTC DateTime for :older_than or non-negative :retention_seconds"
-    end
-  end
-
-  defp purge_blob(repo, storage, blob) do
-    # Claim the exact deletion mark in the same transaction as the storage call.
-    query =
-      from b in Blob,
-        where:
-          b.status == :deleted and b.id == ^blob.id and b.key == ^blob.key and
-            b.deleted_at == ^blob.deleted_at
-
-    repo.transact(fn ->
-      case repo.delete_all(query) do
-        {0, _} ->
-          {:ok, :skipped}
-
-        {1, _} ->
-          case storage.delete(blob) do
-            :ok -> {:ok, :purged}
-            {:error, reason} -> {:error, reason}
-          end
-      end
-    end)
+  defp expire(repo, blob) do
+    BlobReservation.mark_expired(repo, blob)
+    :skipped
   end
 end

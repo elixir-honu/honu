@@ -3,6 +3,7 @@ defmodule Honu.Storage.UploadRecoveryTest do
 
   alias Honu.Attachments.Blob
   alias Honu.Storage.S3
+  alias Honu.Tide
   alias HonuTest.S3Client
 
   @moduletag :commit
@@ -35,14 +36,20 @@ defmodule Honu.Storage.UploadRecoveryTest do
 
     key = blob.key
     assert [[^key, ^operation]] = expired(prefix)
-    assert :missing = S3.upload_status(blob, operation, opts)
+    scan = [storage: S3, storage_opts: opts, prefix: prefix]
+
+    assert {:error, %{first_error: {_, {:upload_status, :missing}}}} =
+             Tide.purge_deleted_blobs(Repo, scan)
+
     refute_received {:s3_request, :delete, _, _}
 
     assert {:ok, %{status_code: 200}} = complete.()
     assert [[^key, ^operation]] = expired(prefix)
     assert :owned = S3.upload_status(blob, operation, opts)
     assert :conflict = S3.upload_status(blob, Ecto.UUID.generate(), opts)
-    assert :ok = S3.delete(blob, opts)
+    assert {:ok, 1} = Tide.purge_deleted_blobs(Repo, scan)
+    assert_received {:s3_request, :delete, _, _}
+    refute Repo.get(Blob, blob.id, prefix: prefix)
     assert :missing = S3.upload_status(blob, operation, opts)
   end
 

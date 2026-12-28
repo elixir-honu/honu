@@ -57,6 +57,22 @@ defmodule Honu.Storage do
   end
 
   @doc false
+  def call(action, fun) do
+    case fun.() do
+      {:ok, _} = result when action in [:read, :put] -> result
+      :ok when action == :delete -> :ok
+      status when action == :upload_status and status in [:owned, :missing, :conflict] -> status
+      {:error, reason} when is_atom(reason) -> {:error, {:storage, action, reason}}
+      {:error, {:http, code}} when is_integer(code) -> {:error, {:storage, action, {:http, code}}}
+      _ -> {:error, {:storage, action, :failed}}
+    end
+  rescue
+    _ -> {:error, {:storage, action, :failed}}
+  catch
+    _, _ -> {:error, {:storage, action, :interrupted}}
+  end
+
+  @doc false
   def run(opts, fun) do
     case timeout!(opts) do
       :infinity ->

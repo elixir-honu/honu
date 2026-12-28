@@ -72,6 +72,36 @@ defmodule Honu do
   @spec detach(struct(), keyword()) :: {:ok, struct()} | {:error, :stale}
   defdelegate detach(attachment, opts \\ []), to: Honu.Attachments
 
+  @type purge_error ::
+          {:purge_pending, Ecto.UUID.t(),
+           :lease_lost | :finalization_failed | {:storage, :delete, Honu.Storage.reason()}}
+
+  @doc """
+  Detaches an authorized attachment and immediately attempts file deletion.
+  Call outside a transaction. The same identity checks as `detach/2` apply.
+
+  Returns `{:ok, deleted_attachment}` or `{:error, :stale}` for a stale edit.
+  With `{:error, {:purge_pending, blob_id, reason}}` the removal has committed.
+  Tide can finish the cleanup. Do not retry the original detach.
+
+  Accepts `:repo`, `:storage`, `:storage_opts` and `:purge_lease_seconds` (default 300).
+  """
+  @spec purge(struct(), keyword()) :: {:ok, struct()} | {:error, :stale | purge_error()}
+  defdelegate purge(attachment, opts \\ []), to: Honu.Attachments.BlobPurge
+
+  @doc """
+  Immediately purges a staged or deleted blob outside a transaction.
+  Can also retry an expired purge lease. Checks the current ID, key and state.
+  Returns `:ok`, `{:error, :not_available}` for a missing or ineligible blob,
+  or `{:error, {:purge_pending, blob_id, reason}}` after committing the claim.
+
+  Uses the same options as `purge/2` plus `:prefix`, defaulting to the blob's
+  database prefix. Storage calls are bounded by the lease or a shorter
+  `:timeout` in milliseconds in `:storage_opts`.
+  """
+  @spec purge_blob(Blob.t(), keyword()) :: :ok | {:error, :not_available | purge_error()}
+  defdelegate purge_blob(blob, opts \\ []), to: Honu.Attachments.BlobPurge
+
   @doc """
   Appends a staged blob to a collection without loading its existing rows.
   Returns a child changeset for insertion.

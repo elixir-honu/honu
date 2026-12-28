@@ -6,6 +6,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
     require Honu.Migration
 
     alias Honu.Migrations.Catalog
+    alias Honu.Migrations.V3
 
     @blobs "honu_blobs"
 
@@ -17,8 +18,14 @@ if Code.ensure_loaded?(Ecto.Migration) do
       Honu.Migration.create_blobs_table()
 
       execute(
-        fn -> Catalog.mark(repo, prefix, @blobs, version, nil) end,
-        fn -> ensure_removable!(repo, prefix, @blobs, version) end
+        fn ->
+          if version == 3, do: V3.install(repo, prefix)
+          Catalog.mark(repo, prefix, @blobs, version, nil)
+        end,
+        fn ->
+          ensure_removable!(repo, prefix, @blobs, version)
+          if version == 3, do: V3.drop_function(repo, prefix)
+        end
       )
     end
 
@@ -46,15 +53,19 @@ if Code.ensure_loaded?(Ecto.Migration) do
         add(:id, :binary_id, primary_key: true)
         add(:name, :string, null: false)
 
-        add(
-          :blob_id,
-          references(@blobs,
-            prefix: prefix,
-            column: :id,
-            type: :binary_id,
-            on_delete: :delete_all
+        if version == 3 do
+          add(:blob_id, :binary_id)
+        else
+          add(
+            :blob_id,
+            references(@blobs,
+              prefix: prefix,
+              column: :id,
+              type: :binary_id,
+              on_delete: :delete_all
+            )
           )
-        )
+        end
 
         add(
           :record_id,
@@ -67,7 +78,10 @@ if Code.ensure_loaded?(Ecto.Migration) do
       create(unique_index(name, [:name, :record_id, :blob_id], prefix: prefix))
 
       execute(
-        fn -> Catalog.mark(repo, prefix, name, version, nil) end,
+        fn ->
+          if version == 3, do: V3.add_table(repo, prefix, name, opts[:fields])
+          Catalog.mark(repo, prefix, name, version, nil)
+        end,
         fn -> ensure_removable!(repo, prefix, name, version) end
       )
     end
@@ -78,8 +92,9 @@ if Code.ensure_loaded?(Ecto.Migration) do
       to = version!(opts[:to])
       tables = Keyword.fetch!(opts, :tables)
 
-      unless from == 1 and is_map(tables) do
-        raise ArgumentError, "expected a Honu upgrade from version 1 with a map of tables"
+      unless from in [1, 2] and from < to and is_map(tables) do
+        raise ArgumentError,
+              "expected a Honu upgrade from an earlier version with a map of tables"
       end
 
       for {table, fields} <- tables, do: validate_table!(table, fields)
@@ -94,6 +109,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
     defp migrate(repo, prefix, tables, from, to) do
       names = Map.keys(tables) |> Enum.sort()
       Catalog.verify!(repo, prefix, names)
+      if 3 in [from, to], do: V3.lock(repo, prefix, names)
 
       metadata =
         for table <- [@blobs | names] do
@@ -103,9 +119,11 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       case metadata |> Enum.map(&elem(&1, 1)) |> Enum.uniq() do
         [^to] ->
-          :ok
+          if to == 3, do: V3.verify!(repo, prefix, tables)
 
         [^from] ->
+          if 3 in [from, to], do: V3.migrate(repo, prefix, tables, from, to)
+
           Enum.each(metadata, fn {table, _, comment} ->
             Catalog.mark(repo, prefix, table, to, comment)
           end)
@@ -140,8 +158,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
     defp ensure_removable!(repo, prefix, table, version) do
       expect_version!(repo, prefix, table, version)
 
-      [[name]] =
-        repo.query!("SELECT pg_catalog.format('%I.%I', $1::text, $2::text)", [prefix, table]).rows
+      name = Catalog.qualified(prefix, table)
 
       repo.query!("LOCK TABLE #{name} IN ACCESS EXCLUSIVE MODE")
 
@@ -150,7 +167,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
       end
     end
 
-    defp version!(2), do: 2
+    defp version!(version) when version in [2, 3], do: version
 
     defp version!(version),
       do: raise(ArgumentError, "unsupported Honu target version #{inspect(version)}")

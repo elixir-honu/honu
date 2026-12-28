@@ -16,39 +16,47 @@ defmodule Honu.Migrations.Catalog do
     schema || raise ArgumentError, "no current PostgreSQL schema, specify a migration prefix"
   end
 
-  def inspect_tables(repo, prefix, tables) do
-    sql = """
-    SELECT src_ns.nspname, src.relname, fk.conname, dest_ns.nspname, dest.relname,
-           ARRAY(SELECT a.attname::text FROM unnest(fk.conkey) WITH ORDINALITY AS k(num, pos)
-                 JOIN pg_catalog.pg_attribute a ON a.attrelid = src.oid AND a.attnum = k.num
-                 ORDER BY k.pos),
-           ARRAY(SELECT a.attname::text FROM unnest(fk.confkey) WITH ORDINALITY AS k(num, pos)
-                 JOIN pg_catalog.pg_attribute a ON a.attrelid = dest.oid AND a.attnum = k.num
-                 ORDER BY k.pos),
-           fk.convalidated
-    FROM pg_catalog.pg_constraint fk
-    JOIN pg_catalog.pg_class src ON src.oid = fk.conrelid
-    JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
-    JOIN pg_catalog.pg_class dest ON dest.oid = fk.confrelid
-    JOIN pg_catalog.pg_namespace dest_ns ON dest_ns.oid = dest.relnamespace
-    WHERE fk.contype = 'f'
-      AND ((dest_ns.nspname = $1 AND dest.relname = 'honu_blobs')
-        OR (src_ns.nspname = $1 AND src.relname = ANY($2::text[])))
-    ORDER BY src_ns.nspname, src.relname, fk.conname
-    """
+  def qualified(prefix, table), do: identifier(prefix) <> "." <> identifier(table)
 
-    rows = repo.query!(sql, [prefix, tables], log: false).rows
+  def identifier(name), do: "\"" <> String.replace(name, "\"", "\"\"") <> "\""
+
+  def inspect_tables(repo, prefix, tables) do
+    version = version(repo, prefix, @blobs)
+    {candidates, issues, _} = inventory(repo, prefix, tables, version)
+    {candidates, issues}
+  end
+
+  def verify!(repo, prefix, tables, version \\ nil) do
+    version = version || version(repo, prefix, @blobs)
+
+    if version == 0 do
+      raise ArgumentError, "missing #{prefix}.honu_blobs, use install/1 for a fresh database"
+    end
+
+    {_, problems, references} = inventory(repo, prefix, tables, version)
+
+    if problems != [] do
+      raise ArgumentError,
+            "Honu migration inventory differs from PostgreSQL\n" <> Enum.join(problems, "\n")
+    end
+
+    references
+  end
+
+  defp inventory(repo, prefix, tables, version) do
+    references = references(repo, prefix, tables)
 
     candidates =
-      for [^prefix, table, _, ^prefix, @blobs, _, _, _] <- rows, uniq: true, do: table
+      for %{schema: ^prefix, table: table, target_schema: ^prefix, target: @blobs} <- references,
+          uniq: true,
+          do: table
 
-    problems = Enum.flat_map(rows, &reference_issues(&1, prefix, tables))
+    problems = Enum.flat_map(references, &reference_issues(&1, prefix, tables, version))
 
     keys =
-      for [^prefix, table, _, ^prefix, target, [column], ["id"], _] <- rows,
-          (column == "blob_id" and target == @blobs) or
-            (column == "record_id" and target != @blobs),
-          do: {table, column}
+      for ref <- references,
+          ref.schema == prefix and ref.target_schema == prefix and expected?(ref, version),
+          do: {ref.table, hd(ref.columns)}
 
     counts = Enum.frequencies(keys)
 
@@ -61,47 +69,78 @@ defmodule Honu.Migrations.Catalog do
         "#{reason} reference for #{prefix}.#{table}.#{column}"
       end
 
-    {candidates, problems ++ missing_or_duplicate}
+    {candidates, problems ++ missing_or_duplicate, references}
   end
 
-  defp reference_issues(
-         [schema, table, constraint, target_schema, target, columns, keys, valid],
-         prefix,
-         tables
-       ) do
-    if target == @blobs or "blob_id" in columns or "record_id" in columns do
-      name = "#{schema}.#{table} (#{constraint})"
+  defp reference_issues(ref, prefix, tables, version) do
+    name = "#{ref.schema}.#{ref.table} (#{ref.name})"
 
-      expected =
-        case columns do
-          ["blob_id"] -> target == @blobs and keys == ["id"]
-          ["record_id"] -> target != @blobs and keys == ["id"]
-          _ -> false
-        end
-
-      for {true, reason} <- [
-            {schema != prefix or target_schema != prefix, "cross-schema reference"},
-            {table not in tables or schema != prefix, "unexpected reference"},
-            {not valid, "unvalidated reference"},
-            {not expected,
-             "unexpected column mapping #{inspect(columns)} -> #{target}.#{inspect(keys)}"}
-          ],
-          do: "#{reason} on #{name}"
-    else
-      []
-    end
+    for {true, reason} <- [
+          {ref.schema != prefix or ref.target_schema != prefix, "cross-schema reference"},
+          {ref.table not in tables or ref.schema != prefix, "unexpected reference"},
+          {not ref.valid, "unvalidated reference"},
+          {not expected?(ref, version),
+           "unexpected column mapping #{inspect(ref.columns)} -> #{ref.target}.#{inspect(ref.keys)}"}
+        ],
+        do: "#{reason} on #{name}"
   end
 
-  def verify!(repo, prefix, tables) do
-    if version(repo, prefix, @blobs) == 0 do
-      raise ArgumentError, "missing #{prefix}.honu_blobs, use install/1 for a fresh database"
-    end
+  defp expected?(%{columns: ["record_id"], keys: ["id"], target: target}, _),
+    do: target != @blobs
 
-    {_, problems} = inspect_tables(repo, prefix, tables)
+  defp expected?(
+         %{
+           columns: ["blob_id", "attachment_type"],
+           keys: ["id", "attachment_type"],
+           target: @blobs
+         },
+         3
+       ),
+       do: true
 
-    if problems != [] do
-      raise ArgumentError,
-            "Honu migration inventory differs from PostgreSQL\n" <> Enum.join(problems, "\n")
+  defp expected?(%{columns: ["blob_id"], keys: ["id"], target: @blobs}, version),
+    do: version != 3
+
+  defp expected?(_, _), do: false
+
+  defp references(repo, prefix, tables) do
+    sql = """
+    SELECT src_ns.nspname, src.relname, fk.conname, dest_ns.nspname, dest.relname,
+           ARRAY(SELECT a.attname::text FROM unnest(fk.conkey) WITH ORDINALITY AS k(num, pos)
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = src.oid AND a.attnum = k.num
+                 ORDER BY k.pos),
+           ARRAY(SELECT a.attname::text FROM unnest(fk.confkey) WITH ORDINALITY AS k(num, pos)
+                 JOIN pg_catalog.pg_attribute a ON a.attrelid = dest.oid AND a.attnum = k.num
+                 ORDER BY k.pos),
+           fk.convalidated,
+           CASE fk.confdeltype WHEN 'a' THEN 'no action' WHEN 'c' THEN 'cascade' END,
+           fk.confupdtype = 'a' AND NOT fk.condeferrable AND fk.confmatchtype = 's'
+    FROM pg_catalog.pg_constraint fk
+    JOIN pg_catalog.pg_class src ON src.oid = fk.conrelid
+    JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace
+    JOIN pg_catalog.pg_class dest ON dest.oid = fk.confrelid
+    JOIN pg_catalog.pg_namespace dest_ns ON dest_ns.oid = dest.relnamespace
+    WHERE fk.contype = 'f'
+      AND ((dest_ns.nspname = $1 AND dest.relname = 'honu_blobs')
+        OR (src_ns.nspname = $1 AND src.relname = ANY($2::text[])))
+    ORDER BY src_ns.nspname, src.relname, fk.conname
+    """
+
+    for [schema, table, name, target_schema, target, columns, keys, valid, delete, defaults] <-
+          repo.query!(sql, [prefix, tables], log: false).rows,
+        target == @blobs or "blob_id" in columns or "record_id" in columns do
+      %{
+        schema: schema,
+        table: table,
+        name: name,
+        target_schema: target_schema,
+        target: target,
+        columns: columns,
+        keys: keys,
+        valid: valid,
+        on_delete: delete,
+        default_options: defaults
+      }
     end
   end
 

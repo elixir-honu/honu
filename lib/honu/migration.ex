@@ -4,6 +4,7 @@ defmodule Honu.Migration do
 
   Version 0 means the table is absent. Version 1 is the original unversioned
   schema. Version 2 records the reviewed inventory on the participating tables.
+  Version 3 enforces ownership and marks detached blobs for deletion.
   Run `mix honu.gen.migration` to prepare an upgrade or pass `--install` for a
   fresh database. Review every field and cardinality before migrating.
 
@@ -25,7 +26,7 @@ defmodule Honu.Migration do
     @doc """
     Creates the shared blob table. Rolling back removes the empty table.
 
-        Honu.Migration.install(version: 2)
+        Honu.Migration.install(version: 3)
     """
     defdelegate install(opts), to: Postgres
 
@@ -34,7 +35,7 @@ defmodule Honu.Migration do
     as the blob table. Add application columns and indexes with Ecto afterwards.
 
         Honu.Migration.add_table("honu_post_attachments",
-          version: 2,
+          version: 3,
           parent: "posts",
           type: :binary_id,
           fields: %{"cover" => :one, "images" => :many},
@@ -44,11 +45,15 @@ defmodule Honu.Migration do
     defdelegate add_table(name, opts), to: Postgres
 
     @doc """
-    Upgrades the listed tables together. Rollback leaves `:from` installed.
+    Upgrades the listed tables together. Version 3 locks the tables during
+    the audit and backfill. Correct ambiguous rows before retrying.
+
+    Rollback restores `:from`. Resolve pending uploads, staged blobs,
+    purges and missing owners before rolling back version 3.
 
         Honu.Migration.upgrade(
           from: 1,
-          to: 2,
+          to: 3,
           tables: %{"honu_post_attachments" => %{"images" => :many}}
         )
     """

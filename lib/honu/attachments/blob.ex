@@ -5,6 +5,7 @@ defmodule Honu.Attachments.Blob do
   alias Honu.Attachments.BlobQuery
   alias Honu.Attachments.BlobReservation
   alias Honu.Storage
+  alias Honu.Telemetry
   alias Honu.Upload
 
   @type status :: :uploading | :staged | :attached | :deleted | :purging
@@ -97,27 +98,29 @@ defmodule Honu.Attachments.Blob do
 
     with {:ok, upload, attrs} <- prepare_upload(source),
          {:ok, blob} <- BlobReservation.reserve(repo, opts[:prefix], attrs, lease) do
-      storage_opts = Keyword.put(storage_opts, :operation_id, blob.operation_id)
+      Telemetry.blob_span(:upload, blob, storage, fn ->
+        storage_opts = Keyword.put(storage_opts, :operation_id, blob.operation_id)
 
-      task =
-        Task.async(fn ->
-          Storage.call(:put, fn -> storage.put(blob, upload, storage_opts) end)
-        end)
+        task =
+          Task.async(fn ->
+            Storage.call(:put, fn -> storage.put(blob, upload, storage_opts) end)
+          end)
 
-      case await_upload(task, repo, blob, lease) do
-        {:ok, %__MODULE__{key: key}} when key == blob.key ->
-          BlobReservation.complete(repo, blob, ttl)
+        case await_upload(task, repo, blob, lease) do
+          {:ok, %__MODULE__{key: key}} when key == blob.key ->
+            BlobReservation.complete(repo, blob, ttl)
 
-        {:error, {:storage, :put, :already_exists}} = error ->
-          BlobReservation.abandon_collision(repo, blob)
-          error
+          {:error, {:storage, :put, :already_exists}} = error ->
+            BlobReservation.abandon_collision(repo, blob)
+            error
 
-        {:error, _} = error ->
-          error
+          {:error, _} = error ->
+            error
 
-        _ ->
-          {:error, {:storage, :put, :invalid_response}}
-      end
+          _ ->
+            {:error, {:storage, :put, :invalid_response}}
+        end
+      end)
     end
   end
 

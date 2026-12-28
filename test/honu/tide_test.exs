@@ -6,15 +6,15 @@ defmodule Honu.TideTest do
   alias Honu.Attachments.Blob
   alias Honu.Storage.Disk
   alias Honu.Tide
-  alias HonuTest.RestoringRepo
+  alias HonuTest.ClaimingRepo
 
-  @cutoff ~N[2026-01-02 00:00:00]
-  @past ~N[2026-01-01 00:00:00]
+  @cutoff ~U[2026-01-02 00:00:00.123456Z]
+  @past ~U[2026-01-02 00:00:00.123455Z]
 
   test "only marks strictly before the cutoff qualify, across multiple batches" do
     active = blob_fixture()
-    pending = blob_fixture(%{deleted_at: @cutoff})
-    older = for _ <- 1..5, do: blob_fixture(%{deleted_at: @past})
+    pending = deleted_blob_fixture(@cutoff)
+    older = for _ <- 1..5, do: deleted_blob_fixture(@past)
 
     assert {:ok, 5} = Tide.purge_deleted_blobs(Repo, older_than: @cutoff, batch_size: 2)
     assert {:ok, 0} = Tide.purge_deleted_blobs(Repo, older_than: @cutoff)
@@ -28,7 +28,7 @@ defmodule Honu.TideTest do
   end
 
   test "a missing file is already deleted and its database row can be removed" do
-    blob = blob_fixture(%{deleted_at: @past})
+    blob = deleted_blob_fixture(@past)
     :ok = Disk.delete(blob)
 
     assert {:ok, 1} = Tide.purge_deleted_blobs(Repo)
@@ -38,7 +38,7 @@ defmodule Honu.TideTest do
   test "a failed deletion rolls back just that row and does not block later batches" do
     [blocked, other] =
       Enum.sort_by(
-        [blob_fixture(%{deleted_at: @past}), blob_fixture(%{deleted_at: @past})],
+        [deleted_blob_fixture(@past), deleted_blob_fixture(@past)],
         & &1.id
       )
 
@@ -61,15 +61,17 @@ defmodule Honu.TideTest do
     refute File.exists?(path)
   end
 
-  test "clearing a deletion mark after reading a batch protects the row and file" do
-    blob = blob_fixture(%{deleted_at: @past})
+  test "a concurrent purge claim protects the row and file after the batch read" do
+    blob = deleted_blob_fixture(@past)
 
-    assert {:ok, 0} = Tide.purge_deleted_blobs(RestoringRepo)
-    assert_blob(blob)
+    assert {:ok, 0} = Tide.purge_deleted_blobs(ClaimingRepo)
+    assert Repo.get!(Blob, blob.id).status == :purging
+    assert {:ok, 0} = Tide.purge_deleted_blobs(Repo)
+    assert Disk.exists?(blob)
   end
 
   test "overlapping runs count each blob only once" do
-    blob = blob_fixture(%{deleted_at: @past})
+    blob = deleted_blob_fixture(@past)
 
     counts =
       1..2
@@ -82,9 +84,15 @@ defmodule Honu.TideTest do
   end
 
   test "invalid cleanup options fail before deleting anything" do
-    blob = blob_fixture(%{deleted_at: @past})
+    blob = deleted_blob_fixture(@past)
 
-    for opts <- [[batch_size: 0], [retention_seconds: -1], [older_than: nil], [retention: 60]] do
+    for opts <- [
+          [batch_size: 0],
+          [retention_seconds: -1],
+          [older_than: nil],
+          [older_than: ~N[2026-01-02 00:00:00]],
+          [retention: 60]
+        ] do
       assert_raise ArgumentError, fn -> Tide.purge_deleted_blobs(Repo, opts) end
     end
 

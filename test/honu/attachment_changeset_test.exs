@@ -152,14 +152,13 @@ defmodule Honu.AttachmentChangesetTest do
       assert second.blob.key == blob.key
     end
 
-    test "assigning a stored blob inserts the attachment and reuses the blob" do
-      blob = blob_fixture()
+    test "a reloaded blob without staging metadata cannot be claimed through a parent" do
+      blob = blob_fixture() |> Repo.reload!()
       changeset = User.changeset(%User{}, user_attributes()) |> put_attachment(:avatar, blob)
 
-      assert {:ok, user} = Repo.insert(changeset)
-      assert user.avatar.blob_id == blob.id
-      assert user.avatar.record_id == user.id
-      assert user.avatar.name == "avatar"
+      assert {:error, rejected} = Repo.insert(changeset)
+      assert {_, [validation: :claim]} = get_change(rejected, :avatar).errors[:blob]
+      assert Repo.aggregate(User, :count) == 0
       assert Repo.aggregate(Blob, :count) == 1
     end
 
@@ -182,25 +181,15 @@ defmodule Honu.AttachmentChangesetTest do
   end
 
   describe "build_attachment/4" do
-    test "appends to an unloaded collection and preserves existing children" do
+    test "a reloaded blob without staging metadata cannot be claimed through the child builder" do
       book = book_fixture()
       parent = Repo.get!(Book, book.id)
-      refute Ecto.assoc_loaded?(parent.pages)
-      blob = blob_fixture()
+      blob = blob_fixture() |> Repo.reload!()
       changeset = Honu.build_attachment(parent, :pages, blob, page_number: 3)
 
-      assert changeset.valid?
-      assert get_field(changeset, :record_id) == parent.id
-      assert get_field(changeset, :name) == "pages"
-      assert get_field(changeset, :blob_id) == blob.id
-      assert {:ok, page} = Repo.insert(changeset)
-      assert page.page_number == 3
-      assert page.blob_id == blob.id
-
-      assert Enum.map(Repo.preload(parent, :pages).pages, & &1.id) ==
-               Enum.map(book.pages, & &1.id) ++ [page.id]
-
-      assert Repo.aggregate(Blob, :count) == 3
+      assert {:error, rejected} = Repo.insert(changeset)
+      assert {_, [validation: :claim]} = rejected.errors[:blob]
+      assert Repo.aggregate(BookAttachment, :count) == 2
       assert Disk.exists?(blob)
     end
 
@@ -240,7 +229,7 @@ defmodule Honu.AttachmentChangesetTest do
       end
 
       assert_raise ArgumentError, ~r/deleted/, fn ->
-        Honu.build_attachment(user, :documents, %{blob | deleted_at: NaiveDateTime.utc_now()})
+        Honu.build_attachment(user, :documents, %{blob | deleted_at: DateTime.utc_now()})
       end
     end
   end

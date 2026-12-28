@@ -7,8 +7,8 @@ defmodule Honu.Tide.GenServerTest do
   alias Honu.Storage.Disk
 
   test "an explicitly supervised server purges on startup and respects the retention period" do
-    old = blob_fixture(%{deleted_at: ~N[2020-01-01 00:00:00]})
-    recent = blob_fixture(%{deleted_at: NaiveDateTime.utc_now(:second)})
+    old = deleted_blob_fixture(~U[2020-01-01 00:00:00.000000Z])
+    recent = deleted_blob_fixture(DateTime.utc_now())
 
     pid =
       start_supervised!(

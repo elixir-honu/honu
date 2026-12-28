@@ -5,7 +5,6 @@ defmodule HonuTest.User do
   use Honu.Schema
 
   alias HonuTest.UserAttachment
-  alias Honu.Attachments.Attachment
 
   schema "users" do
     field :username, :string
@@ -13,11 +12,7 @@ defmodule HonuTest.User do
     has_one_attached :avatar, UserAttachment
     has_many_attached :documents, UserAttachment
 
-    timestamps()
-  end
-
-  def attachments do
-    [:avatar, :documents]
+    timestamps(type: :utc_datetime_usec)
   end
 
   @doc false
@@ -25,17 +20,5 @@ defmodule HonuTest.User do
     user
     |> cast(attrs, [:username])
     |> validate_required([:username])
-  end
-
-  def changeset_with_attachments(user, attrs) do
-    user
-    |> changeset(attrs)
-    |> Attachment.attachments_changeset(
-      attrs,
-      [
-        {:avatar, &UserAttachment.changeset/2},
-        {:documents, &UserAttachment.changeset/2}
-      ]
-    )
   end
 end

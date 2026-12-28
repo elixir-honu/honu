@@ -15,7 +15,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
       version = version!(opts[:version])
       {repo, prefix} = context!()
 
-      Honu.Migration.create_blobs_table()
+      Honu.Migration.create_blobs_table(timestamp_options(version))
 
       execute(
         fn ->
@@ -46,6 +46,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
         do: raise(ArgumentError, "expected a boolean for :updated_at")
 
       {repo, prefix} = context!()
+      updated_at = if opts[:updated_at], do: :updated_at, else: false
 
       execute(fn -> expect_version!(repo, prefix, @blobs, version) end, fn -> :ok end)
 
@@ -72,7 +73,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
           references(parent, prefix: prefix, column: :id, type: type, on_delete: :delete_all)
         )
 
-        timestamps(updated_at: if(opts[:updated_at], do: :updated_at, else: false))
+        timestamps(Keyword.put(timestamp_options(version), :updated_at, updated_at))
       end
 
       create(unique_index(name, [:name, :record_id, :blob_id], prefix: prefix))
@@ -166,6 +167,9 @@ if Code.ensure_loaded?(Ecto.Migration) do
         raise ArgumentError, "cannot roll back creation of nonempty table #{name}"
       end
     end
+
+    defp timestamp_options(3), do: [type: :utc_datetime_usec]
+    defp timestamp_options(2), do: []
 
     defp version!(version) when version in [2, 3], do: version
 

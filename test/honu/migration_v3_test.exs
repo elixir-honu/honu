@@ -18,6 +18,28 @@ defmodule Honu.MigrationV3Test do
       %{upgrade: compile_change(Generator.upgrade(tables()))}
     end
 
+    test "upgrades existing timestamps without adding missing ones or changing unrelated columns",
+         context do
+      %{prefix: prefix, opts: opts, upgrade: upgrade} = context
+
+      Repo.query!(
+        "ALTER TABLE #{prefix}.#{@users} DROP COLUMN updated_at, ADD COLUMN reviewed_at timestamp(0)"
+      )
+
+      assert :ok = Migrator.up(Repo, 3, upgrade, opts)
+
+      assert precisions(prefix, "honu_blobs") == %{
+               "inserted_at" => 6,
+               "updated_at" => 6,
+               "deleted_at" => 6,
+               "expires_at" => 6
+             }
+
+      assert precisions(prefix, @users) == %{"inserted_at" => 6, "reviewed_at" => 0}
+      assert precisions(prefix, @books) == %{"inserted_at" => 6, "updated_at" => 6}
+      assert precisions(prefix, "users") == %{"inserted_at" => 0, "updated_at" => 0}
+    end
+
     test "preserves data, application indexes and deletion times across replay", context do
       %{prefix: prefix, opts: opts, upgrade: upgrade} = context
       page = blob(prefix)
@@ -44,7 +66,7 @@ defmodule Honu.MigrationV3Test do
       assert :ok = Migrator.up(Repo, 4, upgrade, opts)
       assert state(prefix, page) == ["attached", @books, nil]
       assert state(prefix, avatar) == ["attached", @users, nil]
-      assert state(prefix, removed) == ["deleted", nil, ~N[2025-01-02 03:04:05]]
+      assert state(prefix, removed) == ["deleted", nil, ~U[2025-01-02 03:04:05.000000Z]]
       assert rows(prefix) == before
       assert Repo.query!("SELECT page_number FROM #{prefix}.#{@books}").rows == [[17]]
 
@@ -53,7 +75,7 @@ defmodule Honu.MigrationV3Test do
              ]
 
       assert version(prefix) == 3
-      assert version("public") == 1
+      assert version("public") == 3
 
       assert :ok = Migrator.down(Repo, 4, upgrade, opts)
       assert :ok = Migrator.down(Repo, 3, upgrade, opts)
@@ -75,6 +97,26 @@ defmodule Honu.MigrationV3Test do
       end)
     end
 
+    test "ordinary Ecto preloads recognize attachments created before the upgrade", context do
+      %{prefix: prefix, opts: opts, upgrade: upgrade} = context
+      avatar = blob(prefix)
+      page = blob(prefix)
+      attach(prefix, @users, "avatar", avatar)
+      attach(prefix, @books, "pages", page)
+
+      assert :ok = Migrator.up(Repo, 3, upgrade, opts)
+
+      user = Repo.one!(User, prefix: prefix) |> Repo.preload(avatar: :blob)
+      book = Repo.one!(Book, prefix: prefix) |> Repo.preload(pages: :blob)
+      assert Honu.attached?(user.avatar)
+      assert Honu.attached?(book.pages)
+      assert user.avatar.blob.id == Ecto.UUID.load!(avatar)
+      assert user.avatar.blob.attachment_type == @users
+      assert [entry] = book.pages
+      assert entry.blob.id == Ecto.UUID.load!(page)
+      assert entry.blob.attachment_type == @books
+    end
+
     test "the generator uses the installed version and can return to version 2", context do
       %{prefix: prefix, opts: opts} = context
 
@@ -90,7 +132,9 @@ defmodule Honu.MigrationV3Test do
       assert body =~ "from: 2"
       assert body =~ "to: 3"
       upgrade = compile_change(body)
+      assert precisions(prefix, @books) == %{"inserted_at" => 0, "updated_at" => 0}
       assert :ok = Migrator.up(Repo, 4, upgrade, opts)
+      assert precisions(prefix, @books) == %{"inserted_at" => 6, "updated_at" => 6}
 
       assert_raise Mix.Error, ~r/already.*version 3/, fn ->
         Mix.Tasks.Honu.Gen.Migration.run(args)
@@ -99,6 +143,7 @@ defmodule Honu.MigrationV3Test do
       assert :ok = Migrator.down(Repo, 4, upgrade, opts)
       assert version(prefix) == 2
       assert version(prefix, @books) == 2
+      assert precisions(prefix, @books) == %{"inserted_at" => 6, "updated_at" => 6}
     end
 
     test "rejects ambiguous orphans, contradictory marks and owners in two tables", context do
@@ -213,6 +258,19 @@ defmodule Honu.MigrationV3Test do
       :ok
     end
 
+    test "a fresh installation uses microsecond precision for blobs and attachments", %{
+      prefix: prefix
+    } do
+      assert precisions(prefix, "honu_blobs") == %{
+               "inserted_at" => 6,
+               "updated_at" => 6,
+               "deleted_at" => 6,
+               "expires_at" => 6
+             }
+
+      assert precisions(prefix, @users) == %{"inserted_at" => 6, "updated_at" => 6}
+    end
+
     test "enforces one owner within and across tables and protects referenced blobs", %{
       prefix: prefix
     } do
@@ -288,7 +346,7 @@ defmodule Honu.MigrationV3Test do
       assert {:ok, :detached} =
                Repo.transact(fn ->
                  Repo.query!("DELETE FROM #{prefix}.#{@users} WHERE blob_id = $1", [id])
-                 assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, id)
+                 assert ["deleted", nil, %DateTime{}] = state(prefix, id)
                  assert read.() == [["attached", "avatar"]]
                  {:ok, :detached}
                end)
@@ -310,14 +368,14 @@ defmodule Honu.MigrationV3Test do
       assert {:error, :undo} =
                Repo.transact(fn ->
                  replace.()
-                 assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, old)
+                 assert ["deleted", nil, %DateTime{}] = state(prefix, old)
                  {:error, :undo}
                end)
 
       assert state(prefix, old) == ["attached", @books, nil]
       assert Repo.query!("SELECT blob_id FROM #{prefix}.#{@books}").rows == [[old]]
       replace.()
-      assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, old)
+      assert ["deleted", nil, %DateTime{}] = state(prefix, old)
       assert state(prefix, new) == ["attached", @books, nil]
     end
 
@@ -335,16 +393,16 @@ defmodule Honu.MigrationV3Test do
       assert {:error, :undo} =
                Repo.transact(fn ->
                  Repo.query!("DELETE FROM #{prefix}.users")
-                 assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, avatar)
+                 assert ["deleted", nil, %DateTime{}] = state(prefix, avatar)
                  {:error, :undo}
                end)
 
       assert state(prefix, avatar) == ["attached", @users, nil]
       assert %{num_rows: 3} = Repo.query!("DELETE FROM #{prefix}.#{@books}")
-      for id <- ids, do: assert(["deleted", nil, %NaiveDateTime{}] = state(prefix, id))
+      for id <- ids, do: assert(["deleted", nil, %DateTime{}] = state(prefix, id))
       assert state(prefix, avatar) == ["attached", @users, nil]
       Repo.query!("DELETE FROM #{prefix}.users")
-      assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, avatar)
+      assert ["deleted", nil, %DateTime{}] = state(prefix, avatar)
     end
 
     test "a later UUID table uses the same function and handles quoted field names", context do
@@ -364,6 +422,7 @@ defmodule Honu.MigrationV3Test do
              WHERE c.relnamespace = '#{prefix}'::regnamespace AND NOT t.tgisinternal
              """).rows == [[3, 1]]
 
+      assert precisions(prefix, "custom_assets") == %{"inserted_at" => 6}
       id = blob(prefix, "custom_assets")
 
       Repo.query!(
@@ -375,8 +434,22 @@ defmodule Honu.MigrationV3Test do
       )
 
       Repo.query!("DELETE FROM #{prefix}.assets")
-      assert ["deleted", nil, %NaiveDateTime{}] = state(prefix, id)
+      assert ["deleted", nil, %DateTime{}] = state(prefix, id)
     end
+  end
+
+  defp precisions(prefix, table) do
+    result =
+      Repo.query!(
+        """
+        SELECT column_name, datetime_precision
+        FROM information_schema.columns
+        WHERE table_schema = $1 AND table_name = $2 AND data_type = 'timestamp without time zone'
+        """,
+        [prefix, table]
+      )
+
+    Map.new(result.rows, fn [field, precision] -> {field, precision} end)
   end
 
   defp observer do
@@ -398,14 +471,14 @@ defmodule Honu.MigrationV3Test do
 
   defp rows(prefix) do
     Repo.query!(
-      "SELECT id, key, filename, checksum, deleted_at, updated_at FROM #{prefix}.honu_blobs ORDER BY id"
+      "SELECT id, key, filename, checksum, deleted_at::timestamp(6), updated_at::timestamp(6) FROM #{prefix}.honu_blobs ORDER BY id"
     ).rows
   end
 
   defp state(prefix, id) do
     [row] =
       Repo.query!(
-        "SELECT status, attachment_type, deleted_at FROM #{prefix}.honu_blobs WHERE id = $1",
+        "SELECT status, attachment_type, deleted_at AT TIME ZONE 'UTC' FROM #{prefix}.honu_blobs WHERE id = $1",
         [id]
       ).rows
 

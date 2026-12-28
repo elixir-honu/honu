@@ -1,8 +1,6 @@
 defmodule Honu.Storage.UploadRecoveryTest do
   use HonuTest.MigrationCase, async: false
 
-  import Ecto.Query
-
   alias Honu.Attachments.Blob
   alias Honu.Storage.S3
   alias HonuTest.S3Client
@@ -24,8 +22,9 @@ defmodule Honu.Storage.UploadRecoveryTest do
     assert_received {:accepted, complete}
     assert expired(prefix) == []
 
-    fields = Blob.__schema__(:fields)
-    blob = Repo.one!(from(b in Blob, select: struct(b, ^fields)), prefix: prefix)
+    blob = Repo.one!(Blob, prefix: prefix)
+    assert %DateTime{} = blob.expires_at
+    assert is_binary(blob.operation_id)
     assert blob.status == :uploading
     operation = blob.operation_id
     assert {:error, :not_found} = Honu.read_blob(blob, storage: S3, storage_opts: opts)

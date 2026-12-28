@@ -89,7 +89,7 @@ defmodule Honu.StagingTest do
       assert blob.status == :staged
       assert is_nil(blob.operation_id)
       assert is_nil(blob.attachment_type)
-      assert %NaiveDateTime{} = blob.expires_at
+      assert %DateTime{} = blob.expires_at
       assert Ecto.get_meta(blob, :state) == :loaded
       assert Ecto.get_meta(blob, :prefix) == prefix
 
@@ -234,9 +234,11 @@ defmodule Honu.StagingTest do
       assert_receive :renewed, 4_000
 
       [[renewed]] =
-        Repo.query!("SELECT expires_at FROM #{prefix}.honu_blobs WHERE status = 'uploading'").rows
+        Repo.query!(
+          "SELECT expires_at AT TIME ZONE 'UTC' FROM #{prefix}.honu_blobs WHERE status = 'uploading'"
+        ).rows
 
-      assert NaiveDateTime.after?(renewed, deadline)
+      assert DateTime.after?(renewed, deadline)
       send(writer, :resume)
       assert {:ok, %{status: :staged}} = Task.await(task)
     end

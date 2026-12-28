@@ -60,8 +60,8 @@ defmodule Honu.Migration do
     defdelegate upgrade(opts), to: Postgres
   end
 
-  defmacro create_blobs_table do
-    quote do
+  defmacro create_blobs_table(opts \\ []) do
+    quote bind_quoted: [opts: opts] do
       create table(:honu_blobs, primary_key: false) do
         add(:id, :binary_id, primary_key: true)
         add(:key, :string, null: false)
@@ -70,9 +70,9 @@ defmodule Honu.Migration do
         add(:metadata, :map)
         add(:byte_size, :bigint, null: false)
         add(:checksum, :text, null: false)
-        add(:deleted_at, :naive_datetime)
+        add(:deleted_at, Keyword.get(opts, :type, :naive_datetime))
 
-        timestamps()
+        timestamps(opts)
       end
 
       create(unique_index(:honu_blobs, [:key]))

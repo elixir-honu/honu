@@ -12,15 +12,15 @@ defmodule Honu.AttachmentsTest do
 
   test "attached?/1" do
     user = user_fixture()
-    refute Attachments.attached?(user.avatar)
-    refute Attachments.attached?(user.documents)
+    refute Honu.attached?(user.avatar)
+    refute Honu.attached?(user.documents)
 
-    refute Attachments.attached?(Map.put(user, :avatar, nil))
-    refute Attachments.attached?(Map.put(user, :documents, []))
+    refute Honu.attached?(nil)
+    refute Honu.attached?([])
 
     user_with_attachments = user_with_attachments_fixture()
-    assert Attachments.attached?(user_with_attachments.avatar)
-    assert Attachments.attached?(user_with_attachments.documents)
+    assert Honu.attached?(user_with_attachments.avatar)
+    assert Honu.attached?(user_with_attachments.documents)
   end
 
   test "compute_checksum_in_chunks/1" do
@@ -53,26 +53,24 @@ defmodule Honu.AttachmentsTest do
   end
 
   describe "attachment" do
-    test "create_record_with_attachment/3 with has_one and file map" do
+    test "insert with has_one and file map" do
       attrs = %{
         "username" => "username",
         "avatar" => %{"file" => "test/support/images/elixir.png"}
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%User{}, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        %User{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "username"
       assert_blob(user.avatar.blob)
     end
 
-    test "create_record_with_attachment/3 with has_one and Plug.Upload" do
+    test "insert with has_one and Plug.Upload" do
       attrs = %{
         "username" => "username",
         "avatar" => %Plug.Upload{
@@ -83,19 +81,17 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%User{}, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        %User{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "username"
       assert_blob(user.avatar.blob)
     end
 
-    test "create_record_with_attachment/3 with has_many and file map" do
+    test "insert with has_many and file map" do
       attrs = %{
         "username" => "username",
         "documents" => [
@@ -105,14 +101,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%User{}, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        %User{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "username"
       assert length(user.documents) == 2
 
@@ -121,7 +115,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "create_record_with_attachment/3 with has_many and Plug.Upload" do
+    test "insert with has_many and Plug.Upload" do
       attrs = %{
         "username" => "username",
         "documents" => [
@@ -139,14 +133,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%User{}, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        %User{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "username"
       assert length(user.documents) == 2
 
@@ -155,7 +147,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "create_record_with_attachment/3 with has_many, file map and extra attribute in attachment" do
+    test "insert with has_many, file map and extra attribute in attachment" do
       attrs = %{
         "title" => "title",
         "pages" => %{
@@ -171,14 +163,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%Book{}, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        %Book{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "title"
       assert length(book.pages) == 2
 
@@ -187,7 +177,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "create_record_with_attachment/3 with has_many, file map (atom) and extra attribute in attachment" do
+    test "insert with has_many, file map (atom) and extra attribute in attachment" do
       attrs = %{
         title: "title",
         pages: %{
@@ -203,14 +193,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%Book{}, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        %Book{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "title"
       assert length(book.pages) == 2
 
@@ -219,7 +207,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "create_record_with_attachment/3 with has_many, Plug.Upload and extra attribute in attachment" do
+    test "insert with has_many, Plug.Upload and extra attribute in attachment" do
       attrs = %{
         "title" => "title",
         "pages" => %{
@@ -243,14 +231,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.create_record_with_attachment(
-          {%Book{}, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        %Book{}
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.insert()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "title"
       assert length(book.pages) == 2
 
@@ -264,14 +250,12 @@ defmodule Honu.AttachmentsTest do
       attrs = %{"username" => "", "avatar" => %{"file" => "test/support/images/elixir.png"}}
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          [:avatar]
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:error, :record, changeset, %{}} = result
+      assert {:error, changeset} = result
       assert {"can't be blank", _} = changeset.errors[:username]
       saved = Repo.get!(User, user.id) |> Repo.preload(:avatar)
       assert saved.username == user.username
@@ -279,7 +263,7 @@ defmodule Honu.AttachmentsTest do
       assert_blob(user.avatar.blob)
     end
 
-    test "update_record_with_attachment/3 with has_one and file map" do
+    test "update with has_one and file map" do
       user = user_with_attachments_fixture()
       old_blob = user.avatar.blob
 
@@ -289,20 +273,18 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
       assert_blob(user.avatar.blob)
       assert_marked_for_deletion(old_blob)
     end
 
-    test "update_record_with_attachment/3 with has_one and Plug.Upload" do
+    test "update with has_one and Plug.Upload" do
       user = user_with_attachments_fixture()
       old_blob = user.avatar.blob
 
@@ -316,20 +298,18 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
       assert_blob(user.avatar.blob)
       assert_marked_for_deletion(old_blob)
     end
 
-    test "update_record_with_attachment/3 with has_many and file map" do
+    test "update with has_many and file map" do
       user = user_with_attachments_fixture()
       old_blobs = Enum.map(user.documents, &Map.get(&1, :blob))
 
@@ -342,14 +322,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
       assert length(user.documents) == 2
 
@@ -362,7 +340,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "update_record_with_attachment/3 with has_many and Plug.Upload" do
+    test "update with has_many and Plug.Upload" do
       user = user_with_attachments_fixture()
       old_blobs = Enum.map(user.documents, &Map.get(&1, :blob))
 
@@ -383,14 +361,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
       assert length(user.documents) == 2
 
@@ -403,7 +379,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "update_record_with_attachment/3 with has_many, file map and extra attribute in attachment" do
+    test "update with has_many, file map and extra attribute in attachment" do
       book = book_fixture()
       old_blobs = Enum.map(book.pages, &Map.get(&1, :blob))
 
@@ -424,14 +400,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {book, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        book
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "new title"
       assert length(book.pages) == 2
 
@@ -444,7 +418,7 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "update_record_with_attachment/3 with has_many, Plug.Upload and extra attribute in attachment" do
+    test "update with has_many, Plug.Upload and extra attribute in attachment" do
       book = book_fixture()
       old_blobs = Enum.map(book.pages, &Map.get(&1, :blob))
 
@@ -473,14 +447,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {book, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        book
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "new title"
       assert length(book.pages) == 2
 
@@ -493,45 +465,28 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "update_record_with_attachment/3 with has_many append" do
-      user = user_with_attachments_fixture() |> Map.put(:documents, [])
+    test "appending two documents preserves both original attachments" do
+      user = user_with_attachments_fixture()
+      parent = Repo.get!(User, user.id)
+      refute Ecto.assoc_loaded?(parent.documents)
 
-      attrs = %{
-        "username" => "new username",
-        "documents" => [
-          %Plug.Upload{
-            path: "test/support/images/elixir.png",
-            content_type: "image/png",
-            filename: "elixir.png"
-          },
-          %Plug.Upload{
-            path: "test/support/images/elixir.png",
-            content_type: "image/png",
-            filename: "elixir.png"
-          }
-        ]
-      }
-
-      result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
-
-      assert {:ok, %{record: %User{} = user}} = result
-      assert user.username == "new username"
-
-      user = Repo.preload(user, [documents: :blob], force: true)
-      assert length(user.documents) == 4
-
-      for document <- user.documents do
-        assert_blob(document.blob)
+      for _ <- 1..2 do
+        assert {:ok, blob} = Honu.upload_blob("test/support/images/elixir.png")
+        assert {:ok, added} = parent |> Honu.build_attachment(:documents, blob) |> Repo.insert()
+        assert Honu.attached?(added)
       end
+
+      documents = Repo.preload(parent, documents: :blob).documents
+      assert length(documents) == 4
+
+      assert Enum.all?(user.documents, fn original ->
+               Enum.any?(documents, &(&1.id == original.id))
+             end)
+
+      assert Enum.all?(documents, &Honu.attached?/1)
     end
 
-    test "update_record_with_attachment/3 with has_many, update attribute only" do
+    test "update with has_many, update attribute only" do
       book = book_fixture()
       old_page = book.pages |> List.first()
       old_blob = book.pages |> List.last() |> Map.get(:blob)
@@ -556,14 +511,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {book, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        book
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "new title"
       assert length(book.pages) == 2
       assert_blob(List.first(book.pages).blob)
@@ -575,7 +528,7 @@ defmodule Honu.AttachmentsTest do
       assert second.blob_id == old_page.blob_id
     end
 
-    test "update_record_with_attachment/3 with has_many, update attribute only (atom)" do
+    test "update with has_many, update attribute only (atom)" do
       book = book_fixture()
       old_page = book.pages |> List.first()
       old_blob = book.pages |> List.last() |> Map.get(:blob)
@@ -600,14 +553,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {book, &Book.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, Book.attachments())
-        )
-        |> Repo.transact()
+        book
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %Book{} = book}} = result
+      assert {:ok, %Book{} = book} = result
       assert book.title == "new title"
       assert length(book.pages) == 2
       assert_blob(List.first(book.pages).blob)
@@ -619,7 +570,7 @@ defmodule Honu.AttachmentsTest do
       assert second.blob_id == old_page.blob_id
     end
 
-    test "update_record_with_attachment/3 with has_one and no association" do
+    test "update with has_one and no association" do
       user = user_fixture() |> Repo.preload(avatar: :blob)
 
       attrs = %{
@@ -628,19 +579,17 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
       assert_blob(user.avatar.blob)
     end
 
-    test "update_record_with_attachment/3 with has_many and no association" do
+    test "update with has_many and no association" do
       user = user_fixture() |> Repo.preload(documents: :blob)
 
       attrs = %{
@@ -652,14 +601,12 @@ defmodule Honu.AttachmentsTest do
       }
 
       result =
-        Attachments.update_record_with_attachment(
-          {user, &User.changeset_with_attachments/2},
-          attrs,
-          Attachments.attachments_names(attrs, User.attachments())
-        )
-        |> Repo.transact()
+        user
+        |> attachment_changeset(attrs)
+        |> Honu.upload()
+        |> Repo.update()
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       assert user.username == "new username"
 
       for document <- user.documents do
@@ -667,26 +614,22 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "delete_record_with_attachment/2 with has_one" do
+    test "parent deletion with has_one" do
       user = user_fixture(%{"avatar" => %{"file" => "test/support/images/elixir.png"}})
 
-      result =
-        Attachments.delete_record_with_attachment(user, [:avatar])
-        |> Repo.transact()
+      result = Repo.delete(user)
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       refute Repo.get(User, user.id)
       assert_marked_for_deletion(user.avatar.blob)
     end
 
-    test "delete_record_with_attachment/2 with has_many" do
+    test "parent deletion with has_many" do
       user = user_fixture(%{"documents" => [%{"file" => "test/support/images/elixir.png"}]})
 
-      result =
-        Attachments.delete_record_with_attachment(user, [:documents])
-        |> Repo.transact()
+      result = Repo.delete(user)
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       refute Repo.get(User, user.id)
 
       for document <- user.documents do
@@ -694,14 +637,12 @@ defmodule Honu.AttachmentsTest do
       end
     end
 
-    test "delete_record_with_attachment/2 with all attachments" do
+    test "parent deletion with all attachments" do
       user = user_with_attachments_fixture()
 
-      result =
-        Attachments.delete_record_with_attachment(user, User.attachments())
-        |> Repo.transact()
+      result = Repo.delete(user)
 
-      assert {:ok, %{record: %User{} = user}} = result
+      assert {:ok, %User{} = user} = result
       refute Repo.get(User, user.id)
       assert_marked_for_deletion(user.avatar.blob)
 

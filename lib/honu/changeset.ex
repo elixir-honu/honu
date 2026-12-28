@@ -20,6 +20,7 @@ defmodule Honu.Changeset do
 
   alias Ecto.Changeset
   alias Honu.Attachments.Blob
+  alias Honu.Attachments.BlobClaim
   alias Honu.Attachments.Params
   alias Honu.Upload
 
@@ -64,13 +65,14 @@ defmodule Honu.Changeset do
   @doc """
   Sets the desired attachments from trusted application data.
 
-  Accepts file paths, uploadable sources, normalized uploads and stored blobs.
+  Accepts file paths, uploadable sources, normalized uploads and staged
+  blobs returned by `Honu.upload_blob/2`.
   Use a map with a `:file` key to include child fields. Keep existing rows by
   including them in the list. Clear a single attachment with `nil` or a list
   with `[]`. Preload the association before replacing it on a saved record.
 
   Accepts the same `:detect` and `:require_detected_type` options as
-  `cast_attachment/3`. Stored blobs only have a resolved type, so they cannot
+  `cast_attachment/3`. Staged blobs only have a resolved type, so they cannot
   satisfy a new assignment that requires detection.
   """
   @spec put_attachment(Changeset.t(), atom(), term(), keyword()) :: Changeset.t()
@@ -124,7 +126,8 @@ defmodule Honu.Changeset do
           {:ok, blob} ->
             child = delete_change(child, :blob)
             data = %{child.data | blob: blob, blob_id: blob.id}
-            {%{child | data: data, params: Map.delete(child.params || %{}, "blob")}, false}
+            child = %{child | data: data, params: Map.delete(child.params || %{}, "blob")}
+            {BlobClaim.prepare_child(child), false}
 
           {:error, _} ->
             {child, true}
@@ -154,7 +157,9 @@ defmodule Honu.Changeset do
 
     record
     |> Ecto.build_assoc(field, blob: blob, blob_id: blob.id)
+    |> Ecto.put_meta(prefix: Ecto.get_meta(record, :prefix))
     |> child_changeset(Params.child_attrs!(attrs), association, default_callback(association))
+    |> BlobClaim.prepare_insert()
   end
 
   defp attachment!(%schema{}, field) do
@@ -186,7 +191,7 @@ defmodule Honu.Changeset do
         opts = Keyword.put(opts, :with, child_callback(association, callback))
 
         result = cast_assoc(%{changeset | params: params}, field, opts)
-        result = %{result | params: changeset.params}
+        result = BlobClaim.prepare_parent(%{result | params: changeset.params})
         if strict?, do: require_detected_type(result, field), else: result
 
       :error ->
@@ -224,6 +229,7 @@ defmodule Honu.Changeset do
 
       %Blob{} = blob ->
         callback.(%{attachment | blob_id: blob.id, blob: blob}, attrs)
+        |> BlobClaim.prepare_child()
 
       nil ->
         callback.(attachment, attrs)

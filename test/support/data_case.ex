@@ -32,7 +32,9 @@ defmodule HonuTest.DataCase do
   end
 
   def assert_marked_for_deletion(blob) do
-    assert %NaiveDateTime{} = Repo.get!(Blob, blob.id).deleted_at
+    stored = Repo.get!(Blob, blob.id)
+    assert stored.status == :deleted
+    assert %DateTime{} = stored.deleted_at
     assert Disk.exists?(blob)
   end
 end

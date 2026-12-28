@@ -1,0 +1,197 @@
+defmodule Honu.Changeset do
+  @moduledoc """
+  Cast attachments from form params or assign files from trusted code.
+
+      import Ecto.Changeset
+      import Honu.Changeset
+
+      user
+      |> cast(params, [:username])
+      |> cast_attachment(:avatar, required: true, require_detected_type: true)
+
+  Honu identifies new files when it builds a `Honu.Upload`. A strict field
+  requires a recognized file signature. Applications decide which types
+  they accept.
+
+  A new file stays local until staged. A pending upload cannot be saved directly.
+  """
+
+  import Ecto.Changeset
+
+  alias Ecto.Changeset
+  alias Honu.Attachments.Blob
+  alias Honu.Attachments.Params
+  alias Honu.Upload
+
+  @doc """
+  Casts a declared attachment from the parent changeset's params.
+
+  Accepts a Plug upload or a map with a file and child fields. Collections
+  accept lists and indexed maps. Use an existing attachment ID to edit its
+  fields. A new file replaces that row. Omit the field to leave it alone,
+  even when the form includes sort or drop controls. Submit an empty list
+  or indexed map to remove all entries.
+
+  Preload the association before replacing it on a saved record. If the
+  child changeset requires the blob, preload it too, for example with
+  `Repo.preload(book, pages: :blob)`.
+
+  The related schema's `changeset/2` validates each child. Override it with
+  `:with`. Use `:required` to require at least one attachment.
+
+  Set `:require_detected_type` to `true` to reject new files identified only
+  by their declared type or filename. Pass `:detect` to replace the signature
+  detector as described in `Honu.Upload.new/2`. Existing rows can be reordered
+  or edited without reading their files.
+  """
+  @spec cast_attachment(Changeset.t(), atom(), keyword()) :: Changeset.t()
+  def cast_attachment(%Changeset{} = changeset, field, opts \\ []) do
+    association = attachment!(changeset.data, field)
+
+    case Map.fetch(changeset.params || %{}, Atom.to_string(field)) do
+      {:ok, input} ->
+        assign(changeset, association, input, :cast, opts)
+
+      :error ->
+        cast_assoc(
+          changeset,
+          field,
+          Keyword.drop(opts, [:sort_param, :drop_param, :detect, :require_detected_type])
+        )
+    end
+  end
+
+  @doc """
+  Sets the desired attachments from trusted application data.
+
+  Accepts file paths, uploadable sources, normalized uploads and stored blobs.
+  Use a map with a `:file` key to include child fields. Keep existing rows by
+  including them in the list. Clear a single attachment with `nil` or a list
+  with `[]`. Preload the association before replacing it on a saved record.
+
+  Accepts the same `:detect` and `:require_detected_type` options as
+  `cast_attachment/3`. Stored blobs only have a resolved type, so they cannot
+  satisfy a new assignment that requires detection.
+  """
+  @spec put_attachment(Changeset.t(), atom(), term(), keyword()) :: Changeset.t()
+  def put_attachment(%Changeset{} = changeset, field, value, opts \\ []) do
+    opts = Keyword.validate!(opts, [:detect, :require_detected_type])
+    assign(changeset, attachment!(changeset.data, field), value, :put, opts)
+  end
+
+  @doc false
+  def build_attachment(record, field, %Blob{} = blob, attrs) do
+    association = collection!(record, field)
+
+    unless Ecto.get_meta(record, :state) == :loaded and
+             Map.fetch!(record, association.owner_key) != nil do
+      raise ArgumentError, "expected a persisted parent"
+    end
+
+    unless Ecto.get_meta(blob, :state) == :loaded and blob.id != nil do
+      raise ArgumentError, "expected a persisted blob"
+    end
+
+    if blob.deleted_at, do: raise(ArgumentError, "cannot attach a deleted blob")
+
+    record
+    |> Ecto.build_assoc(field, blob: blob, blob_id: blob.id)
+    |> child_changeset(Params.child_attrs!(attrs), association, default_callback(association))
+  end
+
+  defp attachment!(%schema{}, field) do
+    association = function_exported?(schema, :__honu__, 2) && schema.__honu__(:attachment, field)
+
+    association ||
+      raise ArgumentError, "#{inspect(field)} is not a Honu attachment on #{inspect(schema)}"
+  end
+
+  defp collection!(record, field) do
+    case attachment!(record, field) do
+      %{cardinality: :many} = association -> association
+      _ -> raise ArgumentError, "expected a collection of attachments, got: #{inspect(field)}"
+    end
+  end
+
+  defp default_callback(%{related: related}), do: &related.changeset/2
+
+  defp assign(changeset, association, value, mode, opts) do
+    field = association.field
+
+    {strict?, opts} = Keyword.pop(opts, :require_detected_type, false)
+    {upload_opts, opts} = Keyword.split(opts, [:detect])
+
+    case Params.prepare(changeset.data, association, value, mode, upload_opts) do
+      {:ok, input} ->
+        params = Map.put(changeset.params || %{}, Atom.to_string(field), input)
+        callback = Keyword.get(opts, :with, default_callback(association))
+        opts = Keyword.put(opts, :with, child_callback(association, callback))
+
+        result = cast_assoc(%{changeset | params: params}, field, opts)
+        result = %{result | params: changeset.params}
+        if strict?, do: require_detected_type(result, field), else: result
+
+      :error ->
+        message = Keyword.get(opts, :invalid_message, "is invalid")
+        add_error(changeset, field, message, validation: :attachment)
+    end
+  end
+
+  defp child_callback(association, callback) when is_function(callback, 3) do
+    fn attachment, params, index ->
+      child_changeset(attachment, params, association, &callback.(&1, &2, index))
+    end
+  end
+
+  defp child_callback(association, callback) when is_function(callback, 2) do
+    &child_changeset(&1, &2, association, callback)
+  end
+
+  defp child_changeset(attachment, params, association, callback) do
+    fixed = for {key, value} <- association.where, not is_tuple(value), do: {key, value}
+    attachment = struct!(attachment, fixed)
+    params = Map.drop(params, Enum.map(fixed, fn {key, _} -> Atom.to_string(key) end))
+    {file, attrs} = Map.pop(params, "file")
+
+    case file do
+      %Upload{} = upload ->
+        blob_params = %{pending_upload: upload}
+        child = callback.(attachment, Map.put(attrs, "blob", blob_params))
+
+        if get_change(child, :blob) do
+          child
+        else
+          put_assoc(child, :blob, Blob.changeset(%Blob{}, blob_params))
+        end
+
+      %Blob{} = blob ->
+        callback.(%{attachment | blob_id: blob.id, blob: blob}, attrs)
+
+      nil ->
+        callback.(attachment, attrs)
+    end
+  end
+
+  defp require_detected_type(changeset, field) do
+    validate_change(changeset, field, fn field, children ->
+      if Enum.all?(List.wrap(children), &identified?/1) do
+        []
+      else
+        [
+          {field,
+           {"could not identify the file type from its contents",
+            validation: :require_detected_type}}
+        ]
+      end
+    end)
+  end
+
+  defp identified?(%Changeset{action: :insert} = child) do
+    case get_change(child, :blob) do
+      %Changeset{params: %{"upload" => %Upload{detected_content_type: type}}} -> is_binary(type)
+      _ -> false
+    end
+  end
+
+  defp identified?(_), do: true
+end

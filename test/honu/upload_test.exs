@@ -30,6 +30,113 @@ defmodule Honu.UploadTest do
     assert contents == File.read!(@image)
   end
 
+  describe "content type identification" do
+    test "file bytes take precedence over a conflicting declaration and extension" do
+      file = %Plug.Upload{path: @image, filename: "avatar.jpg", content_type: "image/jpeg"}
+      upload = Upload.new(file)
+
+      assert upload.declared_content_type == "image/jpeg"
+      assert upload.detected_content_type == "image/png"
+      assert upload.content_type == "image/png"
+
+      attrs = Blob.build(upload)
+      assert attrs.content_type == "image/png"
+      refute Map.has_key?(attrs, :declared_content_type)
+      refute Map.has_key?(attrs, :detected_content_type)
+    end
+
+    @tag :tmp_dir
+    test "a declaration can supply a type when the bytes are unknown", %{tmp_dir: dir} do
+      path = Path.join(dir, "upload")
+      File.write!(path, "plain text")
+
+      file = %Plug.Upload{
+        path: path,
+        filename: "photo.png",
+        content_type: "TEXT/PLAIN; charset=UTF-8"
+      }
+
+      upload = Upload.new(file)
+      assert upload.declared_content_type == file.content_type
+      assert upload.detected_content_type == nil
+      assert upload.content_type == "text/plain"
+    end
+
+    @tag :tmp_dir
+    test "uses the original filename for missing, generic or malformed declarations", %{
+      tmp_dir: dir
+    } do
+      path = Path.join(dir, "temporary.jpg")
+      File.write!(path, "plain text")
+
+      for type <- [
+            nil,
+            "",
+            "APPLICATION/OCTET-STREAM",
+            "bad type",
+            "image/*",
+            "text/plain, image/jpeg"
+          ] do
+        upload = Upload.new(%Plug.Upload{path: path, filename: "photo.png", content_type: type})
+        assert upload.declared_content_type == type
+        assert upload.detected_content_type == nil
+        assert upload.content_type == "image/png"
+      end
+    end
+
+    @tag :tmp_dir
+    test "falls back to binary for an empty file without a usable hint", %{tmp_dir: dir} do
+      path = Path.join(dir, "unknown")
+      File.write!(path, "")
+      upload = Upload.new(path)
+      assert upload.declared_content_type == nil
+      assert upload.detected_content_type == nil
+      assert upload.content_type == "application/octet-stream"
+    end
+
+    @tag :tmp_dir
+    test "a path supplies a filename but has no declared type", %{tmp_dir: dir} do
+      path = Path.join(dir, "data.csv")
+      File.write!(path, "one,two")
+      upload = Upload.new(path)
+      assert upload.declared_content_type == nil
+      assert upload.detected_content_type == nil
+      assert upload.content_type == "text/csv"
+    end
+
+    @tag :tmp_dir
+    test "recognizes JPEG, GIF, WebP and PDF signatures", %{tmp_dir: dir} do
+      path = Path.join(dir, "upload")
+
+      for {type, header} <- [
+            {"image/jpeg", <<0xFF, 0xD8, 0xFF, 0xE0>>},
+            {"image/gif", "GIF87a"},
+            {"image/gif", "GIF89a"},
+            {"image/webp", <<"RIFF", 100::little-32, "WEBP">>},
+            {"application/pdf", "%PDF-1.6"}
+          ] do
+        File.write!(path, header)
+        upload = Upload.new(path)
+        assert upload.detected_content_type == type
+        assert upload.content_type == type
+      end
+    end
+
+    test "a custom detector receives a bounded prefix only once" do
+      detect = fn header ->
+        send(self(), {:header, byte_size(header)})
+        "application/x-example"
+      end
+
+      upload = Upload.new(@image, detect: detect)
+      assert upload.detected_content_type == "application/x-example"
+      assert upload.content_type == "application/x-example"
+      assert Upload.new(upload) == upload
+      assert_receive {:header, 4096}
+      refute_received {:header, _}
+    end
+  end
+
   test "a directory cannot be used as an upload" do
     assert_raise ArgumentError, "expected a regular file for upload", fn ->
       Upload.new("test/support/images")

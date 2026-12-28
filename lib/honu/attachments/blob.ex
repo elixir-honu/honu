@@ -30,6 +30,17 @@ defmodule Honu.Attachments.Blob do
   end
 
   @doc false
+  def changeset(blob, %{pending_upload: %Upload{} = upload}) do
+    blob
+    |> cast(%{upload: upload}, [])
+    |> change(Map.take(upload, [:filename, :content_type, :byte_size, :metadata]))
+    |> validate_required([:filename, :byte_size])
+    |> prepare_changes(fn _ ->
+      raise ArgumentError,
+            "cannot save an unstaged Honu upload. Stage the file before saving the changeset"
+    end)
+  end
+
   def changeset(blob, attrs) do
     blob
     |> cast(attrs, [

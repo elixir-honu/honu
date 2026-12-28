@@ -69,9 +69,9 @@ if Code.ensure_loaded?(Ecto.Migrator) do
 
       {name, body} =
         if opts[:install] do
-          {"install_honu_v2", Generator.install(schemas)}
+          {"install_honu_v3", Generator.install(schemas)}
         else
-          {"upgrade_honu_to_v2", upgrade(repo, opts[:prefix], schemas)}
+          {"upgrade_honu_to_v3", upgrade(repo, opts[:prefix], schemas)}
         end
 
       if opts[:dry_run] do
@@ -108,17 +108,18 @@ if Code.ensure_loaded?(Ecto.Migrator) do
         Ecto.Migrator.with_repo(repo, fn repo ->
           prefix = Catalog.prefix(repo, requested)
 
-          if Catalog.version(repo, prefix, "honu_blobs") == 0 do
-            Mix.raise("missing #{prefix}.honu_blobs, use --install for a fresh installation")
+          case Catalog.version(repo, prefix, "honu_blobs") do
+            0 -> Mix.raise("missing #{prefix}.honu_blobs, use --install for a fresh installation")
+            from when from in [1, 2] -> {from, Generator.discover(repo, prefix, schemas)}
+            3 -> Mix.raise("Honu is already at version 3 in #{prefix}")
+            version -> Mix.raise("unsupported Honu version #{version} in #{prefix}")
           end
-
-          Generator.discover(repo, prefix, schemas)
         end)
 
       case result do
-        {:ok, {tables, issues}, _} ->
+        {:ok, {from, {tables, issues}}, _} ->
           Enum.each(issues, &Mix.shell().error("Review: " <> &1))
-          Generator.upgrade(tables)
+          Generator.upgrade(tables, from)
 
         {:error, reason} ->
           Mix.raise("could not start #{inspect(repo)} for Honu discovery: #{inspect(reason)}")

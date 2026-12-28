@@ -16,7 +16,7 @@ defmodule Honu.Migrations.Generator do
     Map.new(specs(schemas), fn {name, opts} -> {name, opts.fields} end)
   end
 
-  def upgrade(tables) do
+  def upgrade(tables, from \\ 1) do
     entries =
       tables
       |> Enum.sort()
@@ -26,8 +26,8 @@ defmodule Honu.Migrations.Generator do
 
     """
     Honu.Migration.upgrade(
-      from: 1,
-      to: 2,
+      from: #{from},
+      to: 3,
       tables: %{
     #{entries}
       }
@@ -41,7 +41,7 @@ defmodule Honu.Migrations.Generator do
       for {name, spec} <- Enum.sort(specs(schemas)) do
         """
         Honu.Migration.add_table(#{inspect(name)},
-          version: 2,
+          version: 3,
           parent: #{inspect(spec.parent)},
           type: #{inspect(spec.type)},
           updated_at: #{inspect(spec.updated_at)},
@@ -50,7 +50,7 @@ defmodule Honu.Migrations.Generator do
         """
       end
 
-    ["Honu.Migration.install(version: 2)" | statements]
+    ["Honu.Migration.install(version: 3)" | statements]
     |> Enum.join("\n\n")
     |> format()
   end

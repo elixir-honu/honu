@@ -1,8 +1,6 @@
 defmodule Honu.MigrationTest do
-  use HonuTest.DataCase, async: false
+  use HonuTest.MigrationCase, async: false
 
-  alias Ecto.Migrator
-  alias Honu.Migration
   alias Honu.Migrations.Generator
   alias HonuTest.Book
   alias HonuTest.LegacyBook
@@ -12,23 +10,6 @@ defmodule Honu.MigrationTest do
     "honu_book_attachments" => %{"cover" => :one, "pages" => :many},
     "honu_user_attachments" => %{"avatar" => :one, "documents" => :many}
   }
-
-  setup_all do
-    unless Code.ensure_loaded?(Repo.Migrations.User),
-      do: Code.require_file("priv/repo/migrations/00000000000001_user.exs")
-
-    unless Code.ensure_loaded?(Repo.Migrations.Book),
-      do: Code.require_file("priv/repo/migrations/00000000000002_book.exs")
-
-    :ok
-  end
-
-  setup do
-    prefix = "honu_#{System.unique_integer([:positive])}"
-    Repo.query!("CREATE SCHEMA #{prefix}")
-    opts = [prefix: prefix, migration_lock: false, log: false]
-    %{prefix: prefix, opts: opts}
-  end
 
   describe "generation" do
     test "combines reflection with filtered plain Ecto associations" do
@@ -66,7 +47,7 @@ defmodule Honu.MigrationTest do
       assert body =~ ~s("photo" => :one)
       Repo.query!("CREATE TABLE #{context.prefix}.former_parents (id bigint PRIMARY KEY)")
       assert :ok = migrate(context, 1, body)
-      assert version(context.prefix, "honu_user_attachments") == 2
+      assert version(context.prefix, "honu_user_attachments") == 3
     end
 
     @tag :tmp_dir
@@ -111,7 +92,7 @@ defmodule Honu.MigrationTest do
         )
 
       assert :ok = migrate(context, 3, Generator.upgrade(corrected))
-      assert version(prefix, "custom_pages") == 2
+      assert version(prefix, "custom_pages") == 3
     end
 
     @tag :tmp_dir
@@ -136,10 +117,10 @@ defmodule Honu.MigrationTest do
         "HonuTest.Book"
       ])
 
-      [path] = Path.wildcard(Path.join(dir, "*_upgrade_honu_to_v2.exs"))
+      [path] = Path.wildcard(Path.join(dir, "*_upgrade_honu_to_v3.exs"))
       text = File.read!(path)
       assert text =~ "from: 1"
-      assert text =~ "to: 2"
+      assert text =~ "to: 3"
       assert text =~ ~s("cover" => :one)
       assert text =~ ~s("documents" => :many)
       refute text =~ "HonuTest.Book"
@@ -153,7 +134,7 @@ defmodule Honu.MigrationTest do
       end)
 
       assert :ok = Migrator.up(Repo, 3, module, opts)
-      assert version(prefix) == 2
+      assert version(prefix) == 3
       assert :ok = Migrator.down(Repo, 3, module, opts)
       assert version(prefix) == 1
     end
@@ -182,7 +163,9 @@ defmodule Honu.MigrationTest do
       FROM #{prefix}.honu_blobs b CROSS JOIN #{prefix}.users u
       """)
 
-      migration = compile_change(Generator.upgrade(@tables))
+      migration =
+        compile_change("Honu.Migration.upgrade(from: 1, to: 2, tables: #{inspect(@tables)})")
+
       assert :ok = Migrator.up(Repo, 3, migration, opts)
       assert :ok = Migrator.up(Repo, 4, migration, opts)
       for table <- ["honu_blobs" | Map.keys(@tables)], do: assert(version(prefix, table) == 2)
@@ -311,7 +294,7 @@ defmodule Honu.MigrationTest do
     test "unrecognized targets and invalid fields cannot change the installation", context do
       legacy(context)
 
-      for {to, fields} <- [{3, %{"avatar" => :one}}, {2, %{"avatar" => :unknown}}] do
+      for {to, fields} <- [{4, %{"avatar" => :one}}, {2, %{"avatar" => :unknown}}] do
         assert_raise ArgumentError, fn ->
           migrate(
             context,
@@ -329,7 +312,14 @@ defmodule Honu.MigrationTest do
     test "refuses to roll back creation of a table containing attachments", context do
       %{prefix: prefix, opts: opts} = context
       Repo.query!("CREATE TABLE #{prefix}.users (id bigint PRIMARY KEY)")
-      install = compile_change(Generator.install([User]))
+
+      install =
+        compile_change("""
+        Honu.Migration.install(version: 2)
+        Honu.Migration.add_table("honu_user_attachments", version: 2, parent: "users", type: :id,
+          fields: %{"avatar" => :one})
+        """)
+
       assert :ok = Migrator.up(Repo, 1, install, opts)
 
       Repo.query!(
@@ -351,17 +341,17 @@ defmodule Honu.MigrationTest do
       Repo.query!("CREATE TABLE #{prefix}.assets (id uuid PRIMARY KEY)")
       install = compile_change(Generator.install([User]))
       assert :ok = Migrator.up(Repo, 1, install, opts)
-      assert version(prefix) == 2
-      assert version(prefix, "honu_user_attachments") == 2
+      assert version(prefix) == 3
+      assert version(prefix, "honu_user_attachments") == 3
 
       add =
         compile_change("""
-        Honu.Migration.add_table("custom_assets", version: 2, parent: "assets", type: :binary_id,
+        Honu.Migration.add_table("custom_assets", version: 3, parent: "assets", type: :binary_id,
           updated_at: false, fields: %{"photo" => :one})
         """)
 
       assert :ok = Migrator.up(Repo, 2, add, opts)
-      assert version(prefix, "custom_assets") == 2
+      assert version(prefix, "custom_assets") == 3
 
       columns =
         Repo.query!(
@@ -376,40 +366,5 @@ defmodule Honu.MigrationTest do
       assert :ok = Migrator.down(Repo, 1, install, opts)
       assert version(prefix) == 0
     end
-  end
-
-  defp legacy(%{opts: opts}) do
-    assert :ok = Migrator.up(Repo, 1, Repo.Migrations.User, opts)
-    assert :ok = Migrator.up(Repo, 2, Repo.Migrations.Book, opts)
-  end
-
-  defp version(prefix, table \\ "honu_blobs") do
-    Migration.migrated_version(Repo, prefix: prefix, table: table)
-  end
-
-  defp migrate(%{opts: opts}, version, change) do
-    Migrator.up(Repo, version, compile_change(change), opts)
-  end
-
-  defp compile_change(body) do
-    name = Module.concat(__MODULE__, "Migration#{System.unique_integer([:positive])}")
-
-    [{module, _}] =
-      Code.compile_string("""
-      defmodule #{inspect(name)} do
-        use Ecto.Migration
-
-        def change do
-          #{body}
-        end
-      end
-      """)
-
-    on_exit(fn ->
-      :code.delete(module)
-      :code.purge(module)
-    end)
-
-    module
   end
 end

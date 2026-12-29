@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hex-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      notes: ${{ steps.changelog.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag points to a commit on main
+        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+      - name: Check the version and extract the release notes
+        id: changelog
+        run: |
+          mix run --no-start --no-compile --no-deps-check scripts/release_notes.exs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+          delimiter=$(cat /proc/sys/kernel/random/uuid)
+          {
+            echo "notes<<$delimiter"
+            cat "$RUNNER_TEMP/notes.md"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-24.04
+    environment: hex
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MIX_ENV: dev
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+        with:
+          otp-version: '29'
+          elixir-version: '1.20'
+          install-hex: false
+      - run: mix local.hex 2.8.0 --force
+      - run: mix deps.get --only dev --check-locked
+      - name: Publish to Hex and wait for approval
+        run: mix hex.publish --yes --wait
+
+  github_release:
+    needs: [verify, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ needs.verify.outputs.notes }}
+        run: |
+          test -n "$NOTES"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes "$NOTES"

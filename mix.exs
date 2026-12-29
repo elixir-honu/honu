@@ -2,13 +2,13 @@ defmodule Honu.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/elixir-honu/honu"
-  @version "0.3.3"
+  @version "0.4.0"
 
   def project do
     [
       app: :honu,
       version: @version,
-      elixir: "~> 1.16",
+      elixir: "~> 1.18",
       start_permanent: Mix.env() == :prod,
       description: description(),
       package: package(),
@@ -16,6 +16,19 @@ defmodule Honu.MixProject do
       deps: deps(),
       elixirc_paths: elixirc_paths(Mix.env()),
       name: "Honu",
+      docs: [
+        main: "readme",
+        source_ref: "v#{@version}",
+        extras: [
+          "README.md",
+          "guides/installation.md",
+          "guides/user_avatar.md",
+          "guides/attachments.md",
+          "guides/tide.md",
+          "guides/upgrading_to_0_4.md",
+          "CHANGELOG.md"
+        ]
+      ],
       source_url: @source_url
     ]
   end
@@ -52,7 +65,7 @@ defmodule Honu.MixProject do
 
   defp package do
     [
-      files: ~w(lib .formatter.exs mix.exs README.md LICENSE* CHANGELOG*),
+      files: ~w(lib guides/*.md .formatter.exs mix.exs README.md LICENSE* CHANGELOG*),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]

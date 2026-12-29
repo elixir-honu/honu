@@ -4,7 +4,7 @@
 
 https://en.wikipedia.org/wiki/Green_sea_turtle#Etymology
 
-**A WIP file upload and attachment library for Ecto**
+**Honu is a file attachment library for Ecto**
 
 ## Installation
 
@@ -13,102 +13,86 @@ The package can be installed by adding `honu` to your list of dependencies in `m
 ```elixir
 def deps do
   [
-    {:honu, "~> 0.3.2"}
+    {:honu, "~> 0.4.0"}
   ]
 end
 ```
 
-## First-time setup in Honu 0.4.0 (unreleased)
+Follow the [installation guide](guides/installation.md) to set up Honu in your application.
+If you already use Honu, see [Upgrading to 0.4.0](guides/upgrading_to_0_4.md).
 
-With the development version of Honu, Ecto SQL and a PostgreSQL repository
-configured, preview the changes and run the installer from your application.
+## Quick start
 
-```bash
-mix honu.install --dry-run
-mix honu.install
+To give each user an avatar, add `use Honu.Schema` to your user module
+and declare the attachment inside `schema`.
+
+```diff
+ defmodule MyApp.Accounts.User do
+   use Ecto.Schema
++  use Honu.Schema
++
++  alias MyApp.Attachments.UserAttachment
+
+   schema "users" do
+     field :username, :string
+
++    has_one_attached :avatar, UserAttachment
++
+     timestamps(type: :utc_datetime_usec)
+   end
+ end
 ```
 
-The installer generates an Ecto migration for the shared blob table and
-any declared attachments. Review the migration, add any custom columns
-and indexes, then run `mix ecto.migrate`. Pass `--repo MyApp.Repo` when you
-have more than one repository. See `mix help honu.install` for all options.
-
-Honu configures disk storage under `storage/honu/dev` and `storage/honu/test`,
-adds an ignore rule and imports its formatter settings. Directories are
-created on the first write. Existing storage settings are preserved. For
-custom configuration or formatter files, follow the instructions printed
-by the installer. Configure production storage, web routes and Tide separately.
-
-You can install before declaring your first attachment. Use
-`Honu.Migration.add_table/2` in a later migration as shown in the
-[user avatar guide](guides/user_avatar.md). For an existing installation,
-see the [upgrade instructions](CHANGELOG.md#versioned-postgresql-migrations).
-
-## Manual setup for Honu 0.3.x
-
-Create a directory for the default disk storage.
-
-```bash
-mkdir storage
-touch storage/.keep
-echo '# Honu storage\n/storage/*\n!/storage/.keep' >> .gitignore
-```
-
-After, generate the migration file for the blobs table:
-
-```bash
-mix ecto.gen.migration create_honu_blobs
-```
-
-And change the file to the following:
+Cast the file from the form and upload it before saving the user.
 
 ```elixir
-defmodule MyApp.Repo.Migrations.CreateHonuBlobs do
-  use Ecto.Migration
-  require Honu.Migration
-
-  def change do
-    Honu.Migration.create_blobs_table()
-  end
+def create_user(params) do
+  %User{}
+  |> Ecto.Changeset.cast(params, [:username])
+  |> Honu.Changeset.cast_attachment(:avatar)
+  |> Honu.upload()
+  |> Repo.insert()
 end
 ```
 
-Configure the environments accordingly:
+The [user avatar guide](guides/user_avatar.md) shows the migration,
+attachment schema and upload form. See [Working with attachments](guides/attachments.md)
+for collections and transactions, and [Tide](guides/tide.md) for cleanup.
+
+### Signed read links
+
+After [mounting the read routes](guides/installation.md#signed-read-links),
+preload the avatar and generate a link for an authorized reader.
 
 ```elixir
-# dev.exs
-config :honu, Honu.Storage,
-  storage: Honu.Storage.Disk,
-  repo: MyApp.Repo,
-  root_dir: "storage"
-```
+user = Repo.preload(user, avatar: :blob)
 
-Optional, Honu also was support to serve the attachments.
-To do so, add the following configuration to the necessary environments:
-
-```elixir
-config :honu, HonuWeb.Storage,
-  storage: HonuWeb.Storage.Disk,
-  # You can use mix phx.gen.secret to generate the secret
-  secret_key_base: "SECRET HERE",
-  repo: MyApp.Repo,
-  service_urls_expire_in: 300
-```
-
-And finally forward the requests to the Honu app.
-In phoenix it's possible to do it with the following:
-
-```elixir
-# router.ex
-scope "/honu" do
-  pipe_through :browser
-  forward "/", HonuWeb.Router
+if Honu.attached?(user.avatar) do
+  HonuWeb.StorageHelpers.blob_url(conn, user.avatar.blob)
 end
 ```
 
-Since HonuWeb.Router is just a plug app, it's also possible to add it to other plug apps besides phoenix.
-If it's done so, it's important to add CSRF protection for the delete endpoint.
+## Running tests
 
-## Guides
+Honu's test suite requires PostgreSQL on `localhost` and a role that can
+create databases. CI uses PostgreSQL 17.
 
-[User avatar example](guides/user_avatar.md)
+```bash
+mix deps.get
+mix test
+```
+
+`mix test` creates and migrates `honu_test` before running the suite.
+Tests use a temporary directory for disk storage and a test client for S3.
+
+To run the CI checks locally, verify `mix.lock`, compile Honu with and
+without optional dependencies, check formatting and run the tests.
+CI treats compiler and test warnings as errors.
+
+```bash
+MIX_ENV=test mix deps.get --only test --check-locked
+MIX_ENV=prod mix compile --no-optional-deps --warnings-as-errors
+MIX_ENV=test mix compile --warnings-as-errors
+MIX_ENV=test mix format --check-formatted
+MIX_ENV=test mix test --warnings-as-errors
+```

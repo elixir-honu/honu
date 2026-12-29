@@ -1,6 +1,6 @@
 # Honu
 
-[![Hex.pm](https://img.shields.io/hexpm/v/honu)](https://hex.pm/packages/honu) [![Documentation](https://img.shields.io/badge/documentation-gray)](https://hexdocs.pm/honu/)
+[![Hex.pm](https://img.shields.io/hexpm/v/honu)](https://hex.pm/packages/honu) [![Documentation](https://img.shields.io/badge/documentation-gray)](https://hexdocs.pm/honu/) [![Build Status](https://github.com/elixir-ecto/ecto/workflows/CI/badge.svg)](https://github.com/elixir-ecto/ecto/actions)
 
 https://en.wikipedia.org/wiki/Green_sea_turtle#Etymology
 
@@ -8,7 +8,7 @@ https://en.wikipedia.org/wiki/Green_sea_turtle#Etymology
 
 ## Installation
 
-The package can be installed by adding `honu` to your list of dependencies in `mix.exs`:
+The package can be installed by adding `:honu` to your list of dependencies in `mix.exs`:
 
 ```elixir
 def deps do

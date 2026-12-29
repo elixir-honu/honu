@@ -5,7 +5,6 @@ Starting from a user schema module it is possible to add an avatar image to each
 ```elixir
 defmodule MyApp.Accounts.User do
   use Ecto.Schema
-  import Ecto.Changeset
 
   schema "users" do
     field :username, :string
@@ -15,7 +14,7 @@ defmodule MyApp.Accounts.User do
 end
 ```
 
-### Using the 0.4.0 installer
+## Create the attachment table
 
 If the installation migration already includes `honu_user_attachments`,
 skip to the attachment schema. If you ran `mix honu.install` before
@@ -39,9 +38,10 @@ def change do
 end
 ```
 
-### Attachment schema
+## Define the attachment schema
 
-Create the module for the attachment table.
+Run `mix ecto.migrate` and create the module for the attachment table.
+For a UUID parent, set `type: :binary_id` on the `:record` association.
 
 ```elixir
 defmodule MyApp.Attachments.UserAttachment do
@@ -70,12 +70,12 @@ defmodule MyApp.Attachments.UserAttachment do
 end
 ```
 
-### Cast and save an avatar
+## Cast and save an avatar
 
 Declare the association on the parent. The attachment table can also hold
 application fields such as the display order for a collection.
 
-For this example, a user only was one avatar.
+For this example, a user has only one avatar.
 
 ```elixir
 defmodule MyApp.Accounts.User do
@@ -134,51 +134,26 @@ Forms supply a `Plug.Upload`. For a trusted local file, use
 |> Repo.insert()
 ```
 
-It's also possible to create a user with an avatar in a form:
+In a Phoenix template, use a multipart form. For a regular HTTP request,
+the file field sends a `Plug.Upload`.
 
-```elixir
-<.form let={f} for={@changeset} action={@action} multipart>
-  <%= if @changeset.action do %>
-    <div class="alert alert-danger">
-      <p>Oops, something went wrong! Please check the errors below.</p>
-    </div>
-  <% end %>
-
-  <%= label f, :username %>
-  <%= text_input f, :username %>
-  <%= error_tag f, :username %>
-
-  <%= label f, :avatar %>
-  <%= file_input f, :avatar %>
-  <%= error_tag f, :avatar %>
-
-  <div>
-    <%= submit "Save" %>
-  </div>
+```heex
+<.form :let={f} for={@changeset} id="user-form" action={@action} multipart>
+  <label for={f[:username].id}>Username</label>
+  <input id={f[:username].id} name={f[:username].name} value={f[:username].value} />
+  <label for={f[:avatar].id}>Avatar</label>
+  <input type="file" id={f[:avatar].id} name={f[:avatar].name} />
+  <button type="submit">Save</button>
 </.form>
 ```
 
-If the serving router is mounted at `/honu`, use the URL helper after loading the avatar with `Repo.preload(user, avatar: :blob)`.
+With the [read routes](../README.md#signed-read-links) mounted at `/honu`,
+load the avatar with `Repo.preload(user, avatar: :blob)` before rendering.
 
-```elixir
-<h1>Show User</h1>
-
-<ul>
-
-  <li>
-    <strong>Username:</strong>
-    <%= @user.username %>
-  </li>
-
-  <li>
-    <strong>Avatar:</strong>
-    <%= if Honu.attached?(@user.avatar) do %>
-      <%= img_tag(HonuWeb.StorageHelpers.blob_url(@conn, @user.avatar.blob)) %>
-    <% end %>
-  </li>
-
-</ul>
-
-<span><%= link "Edit", to: Routes.user_path(@conn, :edit, @user) %></span> |
-<span><%= link "Back", to: Routes.user_path(@conn, :index) %></span>
+```heex
+<img
+  :if={Honu.attached?(@user.avatar)}
+  src={HonuWeb.StorageHelpers.blob_url(@conn, @user.avatar.blob)}
+  alt={@user.username}
+/>
 ```

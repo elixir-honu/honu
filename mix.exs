@@ -23,6 +23,7 @@ defmodule Honu.MixProject do
           "README.md",
           "guides/installation.md",
           "guides/user_avatar.md",
+          "guides/live_view.md",
           "guides/attachments.md",
           "guides/tide.md",
           "guides/upgrading_to_0_4.md",
@@ -45,6 +46,7 @@ defmodule Honu.MixProject do
       {:telemetry, "~> 1.0"},
       # Web
       {:plug, "~> 1.19"},
+      {:phoenix_live_view, "~> 1.0", optional: true},
       # Storage
       {:aws, "~> 1.0 and >= 1.0.15", optional: true},
       # Optional cleanup worker
@@ -52,6 +54,7 @@ defmodule Honu.MixProject do
       {:oban, "~> 2.24", optional: true},
       # Test / doc
       {:ex_doc, "~> 0.40", only: :dev, runtime: false},
+      {:lazy_html, "~> 0.1.0", only: :test},
       {:postgrex, "~> 0.23.1", only: :test}
     ]
   end

@@ -21,6 +21,12 @@ config :honu, Honu.Storage,
   s3_bucket: "test-bucket",
   s3_client: HonuTest.S3Client
 
+config :honu, HonuTest.Endpoint,
+  server: false,
+  pubsub_server: HonuTest.PubSub,
+  secret_key_base: String.duplicate("honu-test", 8),
+  live_view: [signing_salt: "honu-test"]
+
 config :logger, level: :warning
 
 config :honu, HonuWeb.Storage,

@@ -1,5 +1,11 @@
 # Changelog for Honu v0.x
 
+## Unreleased
+
+### Enhancements
+
+  * [HonuWeb.LiveView] Save LiveView uploads with a form or stage individual files as they arrive
+
 ## 0.4.0
 
 See the [upgrade guide](guides/upgrading_to_0_4.md) before migrating an existing application.

@@ -56,7 +56,8 @@ end
 ```
 
 The [user avatar guide](guides/user_avatar.md) shows the migration,
-attachment schema and upload form. See [Working with attachments](guides/attachments.md)
+attachment schema and upload form. [LiveView uploads](guides/live_view.md)
+use the same changeset. See [Working with attachments](guides/attachments.md)
 for collections and transactions, and [Tide](guides/tide.md) for cleanup.
 
 ### Signed read links

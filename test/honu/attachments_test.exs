@@ -25,7 +25,7 @@ defmodule Honu.AttachmentsTest do
 
   test "compute_checksum_in_chunks/1" do
     checksum = Attachments.compute_checksum_in_chunks("test/support/images/elixir.png")
-    assert checksum == "630523f18b6f5b4d56fa3e1b3510c2ac"
+    assert checksum == "sha256-6GDIMkaMEHddIDm0E61FjZyKMeUOAGGk3/CrLCwOzpg="
   end
 
   test "a returned blob contains only stored fields, even before a fresh read" do

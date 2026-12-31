@@ -30,7 +30,7 @@ defmodule HonuTest.S3Client do
 
     cond do
       headers["if-none-match"] != "*" -> response(400)
-      headers["content-md5"] != Base.encode64(:crypto.hash(:md5, contents)) -> response(400)
+      not valid_checksum?(headers, contents) -> response(400)
       is_nil(objects) or :ets.insert_new(objects, object) -> response(200)
       true -> response(412)
     end
@@ -50,6 +50,19 @@ defmodule HonuTest.S3Client do
         etag = :crypto.hash(:md5, contents) |> Base.encode16(case: :lower)
         body = if method == :get, do: contents, else: ""
         response(200, body, [{"etag", ~s("#{etag}")} | headers])
+    end
+  end
+
+  defp valid_checksum?(headers, contents) do
+    algorithms = %{
+      "content-md5" => :md5,
+      "x-amz-checksum-sha256" => :sha256,
+      "x-amz-checksum-sha512" => :sha512
+    }
+
+    case Map.to_list(Map.take(headers, Map.keys(algorithms))) do
+      [{header, value}] -> value == Base.encode64(:crypto.hash(algorithms[header], contents))
+      _ -> false
     end
   end
 

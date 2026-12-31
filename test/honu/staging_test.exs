@@ -17,7 +17,7 @@ defmodule Honu.StagingTest do
   @image "test/support/images/elixir.png"
 
   setup %{prefix: prefix} = context do
-    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 3)")
+    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 4)")
     %{options: [prefix: prefix]}
   end
 
@@ -32,6 +32,9 @@ defmodule Honu.StagingTest do
 
     test "rejects invalid options before reserving", %{prefix: prefix, options: opts} do
       for bad <- [
+            [checksum_algorithm: :unsupported],
+            [checksum_algorithm: "sha256"],
+            [checksum_algorithm: nil],
             [upload_lease_seconds: 0],
             [staged_ttl_seconds: -1],
             [storage_opts: :invalid],
@@ -41,6 +44,26 @@ defmodule Honu.StagingTest do
       end
 
       assert states(prefix) == []
+    end
+
+    test "the upload choice overrides configuration and reads always use the stored prefix",
+         %{options: opts} do
+      config = Application.fetch_env!(:honu, Honu.Storage)
+      on_exit(fn -> Application.put_env(:honu, Honu.Storage, config) end)
+      Application.put_env(:honu, Honu.Storage, Keyword.put(config, :checksum_algorithm, :md5))
+
+      assert {:ok, configured} = Honu.upload_blob(@image, opts)
+      assert configured.checksum == "md5-YwUj8YtvW01W+j4bNRDCrA=="
+      assert {:ok, override} = Honu.upload_blob(@image, [checksum_algorithm: :sha512] ++ opts)
+      assert "sha512-" <> _ = override.checksum
+
+      Application.put_env(:honu, Honu.Storage, config)
+      assert {:ok, default} = Honu.upload_blob(@image, opts)
+      assert "sha256-" <> _ = default.checksum
+
+      for blob <- [configured, override, default] do
+        assert Honu.read_blob(blob) == File.read(@image)
+      end
     end
 
     test "an adapter exception leaves the reservation and hides sensitive details", context do
@@ -358,11 +381,13 @@ defmodule Honu.StagingTest do
         |> cast(params, [])
         |> cast_attachment(:pages, with: page)
         |> put_attachment(:cover, @image)
-        |> Honu.upload()
+        |> Honu.upload(checksum_algorithm: :md5)
 
       assert staged.valid?
       assert get_field(staged, :cover).blob.status == :staged
+      assert "md5-" <> _ = get_field(staged, :cover).blob.checksum
       [child] = get_field(staged, :pages)
+      assert "md5-" <> _ = child.blob.checksum
       assert child.page_number == 3
       assert child.blob.filename == "final.png"
       assert child.blob.metadata == %{"alt" => "Page"}

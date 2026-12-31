@@ -1,15 +1,15 @@
 # Installation
 
-Honu 0.4 requires Elixir 1.18 or later, Ecto SQL 3.15 and PostgreSQL.
+Honu 0.5 requires Elixir 1.18 or later, Ecto SQL 3.15 and PostgreSQL.
 If your application already has a `honu_blobs` table, follow
-the [upgrade guide](upgrading_to_0_4.md).
+the [upgrade guide](upgrading_to_0_5.md).
 
 ## Add Honu
 
 Add Honu to the dependencies in your application's `mix.exs`.
 
 ```elixir
-{:honu, "~> 0.4.0"}
+{:honu, "~> 0.5.0"}
 ```
 
 ## Run the installer
@@ -40,7 +40,7 @@ file, it prints the changes to make by hand.
 ## Review the migration
 
 Check the attachment tables and add any application-specific columns and
-indexes. Run `mix ecto.migrate` to install Honu schema version 3.
+indexes. Run `mix ecto.migrate` to install Honu schema version 4.
 
 You can declare attachments later. The [user avatar guide](user_avatar.md)
 shows how to add a table with `Honu.Migration.add_table/2`. Use
@@ -74,10 +74,32 @@ if config_env() == :prod do
   config :honu, Honu.Storage,
     repo: MyApp.Repo,
     storage: Honu.Storage.S3,
+    checksum_algorithm: :sha256,
     s3_bucket: System.fetch_env!("HONU_BUCKET"),
     s3_client: MyApp.S3Client
 end
 ```
+
+## Checksum algorithms
+
+Disk and S3 use SHA-256 by default. Choose `:checksum_algorithm` in
+`Honu.Storage` or override it for one call to `Honu.upload/2` or
+`Honu.upload_blob/2`. Each blob records its algorithm, so changing this
+setting only affects future uploads.
+
+| Option | Stored prefix | S3 upload header |
+| --- | --- | --- |
+| `:sha256` | `sha256-` | `x-amz-checksum-sha256` |
+| `:sha512` | `sha512-` | `x-amz-checksum-sha512` |
+| `:md5` | `md5-` | `Content-MD5` |
+
+For an S3-compatible service, check that the endpoint verifies the
+selected header on `PutObject`. For example, [Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html)
+lists all three. [DigitalOcean Spaces](https://docs.digitalocean.com/reference/api/spaces/#object-operations)
+lists SHA-256 and Content-MD5. Honu sends the selected header without
+retrying with another algorithm. Use MD5 for compatibility with existing
+data or endpoints. Check that the Erlang runtime supports all algorithms
+needed to read your files.
 
 ## Signed read links
 

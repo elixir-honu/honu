@@ -7,9 +7,13 @@ if Code.ensure_loaded?(Ecto.Migrator) do
 
     @shortdoc "Generates a versioned Honu migration for review"
     @moduledoc """
-    Reads PostgreSQL foreign keys and the application's attachment declarations.
-    Review the generated migration before applying it with Ecto. Fill in missing
-    field names and cardinalities on any tables with an empty map.
+    Generates the next upgrade for the installed Honu database version.
+    Version 3 upgrades to version 4 without application schemas. Schedule
+    downtime for the checksum conversion. Rolling back requires MD5 on all blobs.
+
+    Versions 1 and 2 first upgrade to version 3. Fill in missing field names
+    and cardinalities on any tables with an empty map. After applying that
+    migration, run the generator again to prepare version 4.
 
         mix honu.gen.migration --dry-run
         mix honu.gen.migration -r MyApp.Repo
@@ -65,13 +69,13 @@ if Code.ensure_loaded?(Ecto.Migrator) do
 
     @doc false
     def generate(repo, opts) do
-      schemas = schemas(Keyword.get_values(opts, :schema))
+      schema_names = Keyword.get_values(opts, :schema)
 
       {name, body} =
         if opts[:install] do
-          {"install_honu_v3", Generator.install(schemas)}
+          {"install_honu_v4", Generator.install(schemas(schema_names))}
         else
-          {"upgrade_honu_to_v3", upgrade(repo, opts[:prefix], schemas)}
+          upgrade(repo, opts[:prefix], schema_names)
         end
 
       if opts[:dry_run] do
@@ -103,23 +107,36 @@ if Code.ensure_loaded?(Ecto.Migrator) do
       end
     end
 
-    defp upgrade(repo, requested, schemas) do
+    defp upgrade(repo, requested, schema_names) do
       result =
         Ecto.Migrator.with_repo(repo, fn repo ->
           prefix = Catalog.prefix(repo, requested)
 
           case Catalog.version(repo, prefix, "honu_blobs") do
-            0 -> Mix.raise("missing #{prefix}.honu_blobs, use --install for a fresh installation")
-            from when from in [1, 2] -> {from, Generator.discover(repo, prefix, schemas)}
-            3 -> Mix.raise("Honu is already at version 3 in #{prefix}")
-            version -> Mix.raise("unsupported Honu version #{version} in #{prefix}")
+            0 ->
+              Mix.raise("missing #{prefix}.honu_blobs, use --install for a fresh installation")
+
+            from when from in [1, 2] ->
+              {from, Generator.discover(repo, prefix, schemas(schema_names))}
+
+            3 ->
+              :checksums
+
+            4 ->
+              Mix.raise("Honu is already at version 4 in #{prefix}")
+
+            version ->
+              Mix.raise("unsupported Honu version #{version} in #{prefix}")
           end
         end)
 
       case result do
+        {:ok, :checksums, _} ->
+          {"upgrade_honu_to_v4", Generator.upgrade_checksums()}
+
         {:ok, {from, {tables, issues}}, _} ->
           Enum.each(issues, &Mix.shell().error("Review: " <> &1))
-          Generator.upgrade(tables, from)
+          {"upgrade_honu_to_v3", Generator.upgrade(tables, from)}
 
         {:error, reason} ->
           Mix.raise("could not start #{inspect(repo)} for Honu discovery: #{inspect(reason)}")

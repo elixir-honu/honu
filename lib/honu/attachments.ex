@@ -32,11 +32,6 @@ defmodule Honu.Attachments do
   def detach(_, _), do: raise(ArgumentError, "expected a persisted Honu attachment")
 
   def compute_checksum_in_chunks(path) do
-    File.stream!(path, 5120)
-    |> Enum.reduce(:crypto.hash_init(:md5), fn chunk, acc ->
-      :crypto.hash_update(acc, chunk)
-    end)
-    |> :crypto.hash_final()
-    |> Base.encode16(case: :lower)
+    Honu.Checksum.file(path, Honu.Checksum.algorithm!())
   end
 end

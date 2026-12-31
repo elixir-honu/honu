@@ -2,7 +2,7 @@ defmodule Honu.MixProject do
   use Mix.Project
 
   @source_url "https://github.com/elixir-honu/honu"
-  @version "0.4.0"
+  @version "0.5.0"
 
   def project do
     [
@@ -26,6 +26,7 @@ defmodule Honu.MixProject do
           "guides/live_view.md",
           "guides/attachments.md",
           "guides/tide.md",
+          "guides/upgrading_to_0_5.md",
           "guides/upgrading_to_0_4.md",
           "CHANGELOG.md"
         ]

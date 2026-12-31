@@ -14,6 +14,7 @@ defmodule Honu.Storage do
   """
 
   alias Honu.Attachments.Blob
+  alias Honu.Checksum
   alias Honu.Upload
 
   @type option :: {atom(), any()}
@@ -89,10 +90,11 @@ defmodule Honu.Storage do
     end
   end
 
-  @doc false
-  def verify(%Blob{} = blob, size, digest) do
-    if size == blob.byte_size and Base.encode16(digest, case: :lower) == blob.checksum do
-      :ok
+  @doc "Checks the byte count and checksum of a blob against the supplied contents."
+  @spec verify(Blob.t(), iodata()) :: {:ok, Checksum.t()} | {:error, :checksum_mismatch}
+  def verify(%Blob{} = blob, contents) do
+    if IO.iodata_length(contents) == blob.byte_size do
+      Checksum.verify(blob.checksum, contents)
     else
       {:error, :checksum_mismatch}
     end

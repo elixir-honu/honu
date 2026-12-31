@@ -3,6 +3,9 @@ defmodule Honu.Storage.S3 do
   Uses conditional PUT requests for new keys. The endpoint must enforce
   `If-None-Match: *` and preserve user metadata. A tracked object's upload
   ID stays in its metadata for the lifetime of the object.
+
+  Configure an algorithm the endpoint can verify. SHA-256 and SHA-512 use
+  their respective `x-amz-checksum-*` headers. MD5 uses `Content-MD5`.
   """
 
   alias Honu.Attachments.Blob
@@ -20,11 +23,10 @@ defmodule Honu.Storage.S3 do
   def put(%Blob{} = blob, %Upload{} = upload, opts \\ []) do
     Storage.run(opts, fn ->
       with {:ok, contents} <- Honu.Uploadable.contents(upload.source),
-           digest = :crypto.hash(:md5, contents),
-           :ok <- Storage.verify(blob, IO.iodata_length(contents), digest) do
+           {:ok, checksum} <- Storage.verify(blob, contents) do
         input = %{
           "Body" => contents,
-          "ContentMD5" => Base.encode64(digest),
+          checksum_header(checksum.algorithm) => checksum.base64,
           "ContentType" => blob.content_type,
           "IfNoneMatch" => "*",
           "Metadata" => metadata(opts[:operation_id])
@@ -39,6 +41,10 @@ defmodule Honu.Storage.S3 do
       end
     end)
   end
+
+  defp checksum_header(:md5), do: "ContentMD5"
+  defp checksum_header(:sha256), do: "ChecksumSHA256"
+  defp checksum_header(:sha512), do: "ChecksumSHA512"
 
   defp metadata(nil), do: %{}
   defp metadata(id), do: %{"honu-upload-id" => Ecto.UUID.cast!(id)}
@@ -93,7 +99,7 @@ defmodule Honu.Storage.S3 do
     Storage.run(opts, fn ->
       case AWS.S3.get_object(client(opts), bucket(opts), path_for(blob.key, opts)) do
         {:ok, _, %{status_code: 200, body: body}} ->
-          with :ok <- Storage.verify(blob, byte_size(body), :crypto.hash(:md5, body)) do
+          with {:ok, _} <- Storage.verify(blob, body) do
             {:ok, body}
           end
 

@@ -7,6 +7,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
     alias Honu.Migrations.Catalog
     alias Honu.Migrations.V3
+    alias Honu.Migrations.V4
 
     @blobs "honu_blobs"
 
@@ -19,12 +20,12 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       execute(
         fn ->
-          if version == 3, do: V3.install(repo, prefix)
+          if version in [3, 4], do: V3.install(repo, prefix)
           Catalog.mark(repo, prefix, @blobs, version, nil)
         end,
         fn ->
           ensure_removable!(repo, prefix, @blobs, version)
-          if version == 3, do: V3.drop_function(repo, prefix)
+          if version in [3, 4], do: V3.drop_function(repo, prefix)
         end
       )
     end
@@ -54,7 +55,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
         add(:id, :binary_id, primary_key: true)
         add(:name, :string, null: false)
 
-        if version == 3 do
+        if version in [3, 4] do
           add(:blob_id, :binary_id)
         else
           add(
@@ -80,7 +81,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       execute(
         fn ->
-          if version == 3, do: V3.add_table(repo, prefix, name, opts[:fields])
+          if version in [3, 4], do: V3.add_table(repo, prefix, name, opts[:fields])
           Catalog.mark(repo, prefix, name, version, nil)
         end,
         fn -> ensure_removable!(repo, prefix, name, version) end
@@ -91,14 +92,20 @@ if Code.ensure_loaded?(Ecto.Migration) do
       opts = Keyword.validate!(opts, [:from, :to, :tables])
       from = Keyword.fetch!(opts, :from)
       to = version!(opts[:to])
-      tables = Keyword.fetch!(opts, :tables)
+      tables = opts[:tables]
 
-      unless from in [1, 2] and from < to and is_map(tables) do
-        raise ArgumentError,
-              "expected a Honu upgrade from an earlier version with a map of tables"
+      cond do
+        from == 3 and to == 4 and is_nil(tables) ->
+          :ok
+
+        from in [1, 2] and to in [2, 3] and from < to and is_map(tables) ->
+          for {table, fields} <- tables, do: validate_table!(table, fields)
+
+        true ->
+          raise ArgumentError,
+                "expected an upgrade to version 2 or 3 with a map of tables, or from: 3, to: 4"
       end
 
-      for {table, fields} <- tables, do: validate_table!(table, fields)
       {repo, prefix} = context!()
 
       execute(
@@ -108,9 +115,15 @@ if Code.ensure_loaded?(Ecto.Migration) do
     end
 
     defp migrate(repo, prefix, tables, from, to) do
-      names = Map.keys(tables) |> Enum.sort()
-      Catalog.verify!(repo, prefix, names)
-      if 3 in [from, to], do: V3.lock(repo, prefix, names)
+      names =
+        if 4 in [from, to] do
+          V4.lock_and_discover(repo, prefix)
+        else
+          names = Map.keys(tables) |> Enum.sort()
+          Catalog.verify!(repo, prefix, names)
+          if 3 in [from, to], do: V3.lock(repo, prefix, names)
+          names
+        end
 
       metadata =
         for table <- [@blobs | names] do
@@ -120,10 +133,14 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       case metadata |> Enum.map(&elem(&1, 1)) |> Enum.uniq() do
         [^to] ->
-          if to == 3, do: V3.verify!(repo, prefix, tables)
+          if to == 3 and from != 4, do: V3.verify!(repo, prefix, tables)
 
         [^from] ->
-          if 3 in [from, to], do: V3.migrate(repo, prefix, tables, from, to)
+          cond do
+            4 in [from, to] -> V4.migrate(repo, prefix, to)
+            3 in [from, to] -> V3.migrate(repo, prefix, tables, from, to)
+            true -> :ok
+          end
 
           Enum.each(metadata, fn {table, _, comment} ->
             Catalog.mark(repo, prefix, table, to, comment)
@@ -168,10 +185,10 @@ if Code.ensure_loaded?(Ecto.Migration) do
       end
     end
 
-    defp timestamp_options(3), do: [type: :utc_datetime_usec]
+    defp timestamp_options(version) when version in [3, 4], do: [type: :utc_datetime_usec]
     defp timestamp_options(2), do: []
 
-    defp version!(version) when version in [2, 3], do: version
+    defp version!(version) when version in [2, 3, 4], do: version
 
     defp version!(version),
       do: raise(ArgumentError, "unsupported Honu target version #{inspect(version)}")

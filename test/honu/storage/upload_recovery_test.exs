@@ -10,7 +10,7 @@ defmodule Honu.Storage.UploadRecoveryTest do
 
   test "an expired reservation identifies a PUT completed after a timeout and a missing scan",
        %{prefix: prefix} = context do
-    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 3)")
+    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 4)")
     opts = [s3_client: delayed_client()]
 
     assert {:error, {:storage, :put, :timeout}} =

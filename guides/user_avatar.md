@@ -30,7 +30,7 @@ Use the following in the generated migration, changing `:id` to
 ```elixir
 def change do
   Honu.Migration.add_table("honu_user_attachments",
-    version: 3,
+    version: 4,
     parent: "users",
     type: :id,
     fields: %{"avatar" => :one}

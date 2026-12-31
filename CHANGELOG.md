@@ -1,9 +1,19 @@
 # Changelog for Honu v0.x
 
-## Unreleased
+## 0.5.0
+
+See the [upgrade guide](guides/upgrading_to_0_5.md) before deploying.
+Schedule downtime for the checksum conversion.
+
+### Breaking changes
+
+  * [Honu.Migration] Require database version 4. Rollback requires valid prefixed MD5 checksums on every blob.
+  * [Honu.Storage] Store checksums as `algorithm-<base64_digest>` and default new uploads to SHA-256. Custom adapters must use each blob's stored algorithm.
 
 ### Enhancements
 
+  * [Honu] Configure `:checksum_algorithm` globally or per upload. Disk and S3 support SHA-256, SHA-512 and MD5.
+  * [Mix] Generate the version 4 checksum migration with `mix honu.gen.migration` and install version 4 on new databases.
   * [HonuWeb.LiveView] Save LiveView uploads with a form or stage individual files as they arrive
 
 ## 0.4.0

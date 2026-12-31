@@ -22,12 +22,16 @@ defmodule Honu do
   defdelegate upload(changeset, opts \\ []), to: Honu.Changeset
 
   @doc """
-  Reserves and uploads one file outside a transaction on Honu schema v3.
+  Reserves and uploads one file outside a transaction on Honu schema v4.
   Accepts a normalized upload, a trusted path or another uploadable source.
   Returns `{:ok, blob}` or `{:error, reason}`.
 
   Override `:repo` and `:storage` from the Honu storage configuration per
   call. Use `:prefix` for the database and `:storage_opts` for adapter options.
+  Set `:checksum_algorithm` to `:sha256` (default), `:sha512` or `:md5` to override
+  the algorithm configured in `Honu.Storage` for this upload. Reads use the
+  algorithm stored in each blob's checksum.
+
   The renewable `:upload_lease_seconds` defaults to 900 seconds and
   `:staged_ttl_seconds` defaults to 172800 seconds (48 hours).
   """

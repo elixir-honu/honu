@@ -36,6 +36,52 @@ defmodule Honu.StorageTest do
     describe inspect(adapter) do
       @describetag adapter: adapter
 
+      test "the stored prefix determines verification for every supported algorithm", context do
+        %{adapter: storage, blob: blob, upload: upload, opts: opts} = context
+        contents = File.read!(upload.path)
+
+        for {algorithm, header} <- [
+              md5: "content-md5",
+              sha256: "x-amz-checksum-sha256",
+              sha512: "x-amz-checksum-sha512"
+            ] do
+          encoded = Base.encode64(:crypto.hash(algorithm, contents))
+
+          current = %{
+            blob
+            | key: blob.key <> Atom.to_string(algorithm),
+              checksum: "#{algorithm}-#{encoded}"
+          }
+
+          assert {:ok, ^current} = storage.put(current, upload, opts)
+
+          if storage == S3 do
+            assert_received {:s3_headers, :put, headers}
+            assert headers[header] == encoded
+            assert headers["authorization"] =~ header
+          end
+
+          assert {:ok, ^contents} = storage.read(current, opts)
+          assert {:error, :checksum_mismatch} = storage.read(%{current | byte_size: 0}, opts)
+          wrong = Base.encode64(:crypto.hash(algorithm, "other"))
+
+          assert {:error, :checksum_mismatch} =
+                   storage.read(%{current | checksum: "#{algorithm}-#{wrong}"}, opts)
+        end
+      end
+
+      test "malformed and unsupported checksums cannot publish a file", context do
+        %{adapter: storage, blob: blob, upload: upload, opts: opts} = context
+
+        for checksum <- ["md5-broken", "unknown-YwUj8YtvW01W+j4bNRDCrA=="] do
+          assert {:error, :checksum_mismatch} =
+                   storage.put(%{blob | checksum: checksum}, upload, opts)
+
+          refute storage.exists?(blob, opts)
+          refute_received {:s3_request, :put, _, _}
+        end
+      end
+
       test "only one concurrent write wins, even with identical bytes", context do
         %{adapter: storage, blob: blob, upload: upload, opts: opts} = context
         attempts = for _ <- 1..4, do: Ecto.UUID.generate()

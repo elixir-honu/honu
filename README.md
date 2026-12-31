@@ -1,6 +1,6 @@
 # Honu
 
-[![Hex.pm](https://img.shields.io/hexpm/v/honu)](https://hex.pm/packages/honu) [![Documentation](https://img.shields.io/badge/documentation-gray)](https://hexdocs.pm/honu/) [![Build Status](https://github.com/elixir-ecto/ecto/workflows/CI/badge.svg)](https://github.com/elixir-ecto/ecto/actions)
+[![Hex.pm](https://img.shields.io/hexpm/v/honu)](https://hex.pm/packages/honu) [![Documentation](https://img.shields.io/badge/documentation-gray)](https://hexdocs.pm/honu/) [![Build Status](https://github.com/elixir-honu/honu/workflows/CI/badge.svg)](https://github.com/elixir-honu/honu/actions)
 
 https://en.wikipedia.org/wiki/Green_sea_turtle#Etymology
 
@@ -13,13 +13,13 @@ The package can be installed by adding `:honu` to your list of dependencies in `
 ```elixir
 def deps do
   [
-    {:honu, "~> 0.4.0"}
+    {:honu, "~> 0.5.0"}
   ]
 end
 ```
 
 Follow the [installation guide](guides/installation.md) to set up Honu in your application.
-If you already use Honu, see [Upgrading to 0.4.0](guides/upgrading_to_0_4.md).
+If you already use Honu, see [Upgrading to 0.5.0](guides/upgrading_to_0_5.md).
 
 ## Quick start
 

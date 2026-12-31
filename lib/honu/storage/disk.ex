@@ -10,6 +10,7 @@ defmodule Honu.Storage.Disk do
   require Logger
 
   alias Honu.Attachments.Blob
+  alias Honu.Checksum
   alias Honu.Storage
   alias Honu.Upload
 
@@ -59,16 +60,15 @@ defmodule Honu.Storage.Disk do
   end
 
   defp write(file, chunks, blob) do
-    initial = {0, :crypto.hash_init(:md5)}
-
-    case Enum.reduce_while(chunks, initial, &write_chunk(file, &1, &2)) do
-      {:error, _} = error ->
-        error
-
-      {size, hash} ->
-        with :ok <- Storage.verify(blob, size, :crypto.hash_final(hash)) do
-          :file.sync(file)
-        end
+    with {:ok, checksum} <- Checksum.parse(blob.checksum),
+         initial = {0, :crypto.hash_init(checksum.algorithm)},
+         {size, hash} when is_integer(size) <-
+           Enum.reduce_while(chunks, initial, &write_chunk(file, &1, &2)) do
+      if size == blob.byte_size and :crypto.hash_final(hash) == checksum.digest do
+        :file.sync(file)
+      else
+        {:error, :checksum_mismatch}
+      end
     end
   rescue
     e in File.Error -> {:error, e.reason}
@@ -106,7 +106,7 @@ defmodule Honu.Storage.Disk do
   def read(%Blob{} = blob, opts \\ []) do
     Storage.run(opts, fn ->
       with {:ok, bytes} <- File.read(path_for(blob.key, opts)),
-           :ok <- Storage.verify(blob, byte_size(bytes), :crypto.hash(:md5, bytes)) do
+           {:ok, _} <- Storage.verify(blob, bytes) do
         {:ok, bytes}
       end
     end)

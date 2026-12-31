@@ -43,6 +43,18 @@ timeout during upload returns `{:error, {:storage, :put, :timeout}}`.
 Use `:repo`, `:prefix` and `:storage` to override the defaults. Pass adapter
 options in `:storage_opts`, for example `storage_opts: [timeout: 30_000]`.
 
+For a single upload, pass the algorithm as a top-level option.
+Use trusted application settings for this choice.
+
+```elixir
+{:ok, blob} = Honu.upload_blob(path, checksum_algorithm: :sha512)
+"sha512-" <> _ = blob.checksum
+```
+
+The same option on `Honu.upload(changeset, checksum_algorithm: :sha512)`
+applies to all new files in the changeset. See the
+[available algorithms and S3 headers](installation.md#checksum-algorithms).
+
 ## Saving staged attachments
 
 Stage new files before opening a database transaction. You can then use
@@ -142,6 +154,13 @@ alone. Both verify the byte count and checksum on reads.
 Custom adapters implement `Honu.Storage`. For `put(blob, upload, opts)`,
 use `upload.path` for a local copy or `Honu.Uploadable.contents(upload.source)`
 for the bytes. A successful write returns `{:ok, blob}`.
+
+Use `Honu.Storage.verify(blob, bytes)` to check the actual contents before
+publishing a write or returning a read. It returns `{:ok, checksum}` with
+the algorithm and the Base64 digest in `checksum.algorithm` and
+`checksum.base64`, or `{:error, :checksum_mismatch}`. For streamed writes,
+use `Honu.Checksum.parse/1` on `blob.checksum` and compare the final raw
+digest with `checksum.digest` and the byte count with `blob.byte_size`.
 
 A timeout ends the local wait. The remote write may still finish. If an
 adapter can record the `:operation_id` from the write, implement

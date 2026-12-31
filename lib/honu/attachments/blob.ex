@@ -4,6 +4,7 @@ defmodule Honu.Attachments.Blob do
 
   alias Honu.Attachments.BlobQuery
   alias Honu.Attachments.BlobReservation
+  alias Honu.Checksum
   alias Honu.Storage
   alias Honu.Telemetry
   alias Honu.Upload
@@ -61,12 +62,14 @@ defmodule Honu.Attachments.Blob do
 
   @doc "Builds blob attributes from a normalized upload, excluding the source and local path."
   @spec build(Upload.t()) :: map()
-  def build(%Upload{} = upload) do
+  def build(%Upload{} = upload), do: build(upload, Checksum.algorithm!())
+
+  defp build(upload, algorithm) do
     %{
       key: Honu.SecureRandom.base36(28),
       filename: upload.filename,
       byte_size: upload.byte_size,
-      checksum: Honu.Attachments.compute_checksum_in_chunks(upload.path),
+      checksum: Checksum.file(upload.path, algorithm),
       content_type: upload.content_type,
       metadata: upload.metadata
     }
@@ -79,6 +82,7 @@ defmodule Honu.Attachments.Blob do
         :repo,
         :prefix,
         :storage,
+        :checksum_algorithm,
         storage_opts: [],
         upload_lease_seconds: 900,
         staged_ttl_seconds: 172_800
@@ -95,8 +99,9 @@ defmodule Honu.Attachments.Blob do
     storage_opts = storage_opts!(opts)
     lease = seconds!(opts, :upload_lease_seconds)
     ttl = seconds!(opts, :staged_ttl_seconds)
+    algorithm = Checksum.algorithm!(opts)
 
-    with {:ok, upload, attrs} <- prepare_upload(source),
+    with {:ok, upload, attrs} <- prepare_upload(source, algorithm),
          {:ok, blob} <- BlobReservation.reserve(repo, opts[:prefix], attrs, lease) do
       Telemetry.blob_span(:upload, blob, storage, fn ->
         storage_opts = Keyword.put(storage_opts, :operation_id, blob.operation_id)
@@ -143,11 +148,11 @@ defmodule Honu.Attachments.Blob do
     value
   end
 
-  defp prepare_upload(source) do
+  defp prepare_upload(source, algorithm) do
     upload = Upload.new(source)
 
     if is_binary(upload.filename) and String.trim(upload.filename) != "" do
-      {:ok, upload, build(upload)}
+      {:ok, upload, build(upload, algorithm)}
     else
       {:error, {:source, :invalid}}
     end

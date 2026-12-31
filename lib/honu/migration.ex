@@ -5,6 +5,7 @@ defmodule Honu.Migration do
   Version 0 means the table is absent. Version 1 is the original unversioned
   schema. Version 2 records the reviewed inventory on the participating tables.
   Version 3 enforces ownership and marks detached blobs for deletion.
+  Version 4 prefixes each Base64 checksum with its algorithm.
   Run `mix honu.gen.migration` to prepare an upgrade or pass `--install` for a
   fresh database. Review every field and cardinality before migrating.
 
@@ -26,7 +27,7 @@ defmodule Honu.Migration do
     @doc """
     Creates the shared blob table. Rolling back removes the empty table.
 
-        Honu.Migration.install(version: 3)
+        Honu.Migration.install(version: 4)
     """
     defdelegate install(opts), to: Postgres
 
@@ -35,7 +36,7 @@ defmodule Honu.Migration do
     as the blob table. Add application columns and indexes with Ecto afterwards.
 
         Honu.Migration.add_table("honu_post_attachments",
-          version: 3,
+          version: 4,
           parent: "posts",
           type: :binary_id,
           fields: %{"cover" => :one, "images" => :many},
@@ -45,8 +46,14 @@ defmodule Honu.Migration do
     defdelegate add_table(name, opts), to: Postgres
 
     @doc """
-    Upgrades the listed tables together. Version 3 locks the tables during
-    the audit and backfill. Correct ambiguous rows before retrying.
+    Version 4 converts existing MD5 hex to prefixed Base64 during downtime.
+    It discovers the attachment tables from the database. Rollback requires
+    every blob to have a valid prefixed MD5 checksum.
+
+        Honu.Migration.upgrade(from: 3, to: 4)
+
+    For older installations, migrate to version 3 first. Version 3 locks
+    the listed tables during the audit and backfill.
 
     Rollback restores `:from`. Resolve pending uploads, staged blobs,
     purges and missing owners before rolling back version 3.

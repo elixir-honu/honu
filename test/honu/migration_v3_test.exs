@@ -75,7 +75,7 @@ defmodule Honu.MigrationV3Test do
              ]
 
       assert version(prefix) == 3
-      assert version("public") == 3
+      assert version("public") == 4
 
       assert :ok = Migrator.down(Repo, 4, upgrade, opts)
       assert :ok = Migrator.down(Repo, 3, upgrade, opts)
@@ -136,9 +136,8 @@ defmodule Honu.MigrationV3Test do
       assert :ok = Migrator.up(Repo, 4, upgrade, opts)
       assert precisions(prefix, @books) == %{"inserted_at" => 6, "updated_at" => 6}
 
-      assert_raise Mix.Error, ~r/already.*version 3/, fn ->
-        Mix.Tasks.Honu.Gen.Migration.run(args)
-      end
+      next = ExUnit.CaptureIO.capture_io(fn -> Mix.Tasks.Honu.Gen.Migration.run(args) end)
+      assert next =~ "Honu.Migration.upgrade(from: 3, to: 4)"
 
       assert :ok = Migrator.down(Repo, 4, upgrade, opts)
       assert version(prefix) == 2
@@ -412,7 +411,7 @@ defmodule Honu.MigrationV3Test do
 
       assert :ok =
                migrate(context, 2, """
-               Honu.Migration.add_table("custom_assets", version: 3, parent: "assets", type: :binary_id,
+               Honu.Migration.add_table("custom_assets", version: 4, parent: "assets", type: :binary_id,
                  updated_at: false, fields: %{"owner's photo" => :one})
                """)
 

@@ -45,12 +45,6 @@ defmodule Honu.Migrations.Catalog do
 
   defp inventory(repo, prefix, tables, version) do
     references = references(repo, prefix, tables)
-
-    candidates =
-      for %{schema: ^prefix, table: table, target_schema: ^prefix, target: @blobs} <- references,
-          uniq: true,
-          do: table
-
     problems = Enum.flat_map(references, &reference_issues(&1, prefix, tables, version))
 
     keys =
@@ -69,7 +63,21 @@ defmodule Honu.Migrations.Catalog do
         "#{reason} reference for #{prefix}.#{table}.#{column}"
       end
 
-    {candidates, problems ++ missing_or_duplicate, references}
+    {candidates(references, prefix), problems ++ missing_or_duplicate, references}
+  end
+
+  # Version 4 needs only the tables that reference honu_blobs, without any
+  # application schemas. Verify both foreign keys after collecting the names.
+  def attachment_tables!(repo, prefix) do
+    names = repo |> references(prefix, []) |> candidates(prefix)
+    verify!(repo, prefix, names)
+    names
+  end
+
+  defp candidates(references, prefix) do
+    for %{schema: ^prefix, table: table, target_schema: ^prefix, target: @blobs} <- references,
+        uniq: true,
+        do: table
   end
 
   defp reference_issues(ref, prefix, tables, version) do
@@ -94,12 +102,12 @@ defmodule Honu.Migrations.Catalog do
            keys: ["id", "attachment_type"],
            target: @blobs
          },
-         3
+         version
        ),
-       do: true
+       do: version in [3, 4]
 
   defp expected?(%{columns: ["blob_id"], keys: ["id"], target: @blobs}, version),
-    do: version != 3
+    do: version in [1, 2]
 
   defp expected?(_, _), do: false
 

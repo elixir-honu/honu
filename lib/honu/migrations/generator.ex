@@ -36,12 +36,16 @@ defmodule Honu.Migrations.Generator do
     |> format()
   end
 
+  def upgrade_checksums do
+    format("Honu.Migration.upgrade(from: 3, to: 4)")
+  end
+
   def install(schemas) do
     statements =
       for {name, spec} <- Enum.sort(specs(schemas)) do
         """
         Honu.Migration.add_table(#{inspect(name)},
-          version: 3,
+          version: 4,
           parent: #{inspect(spec.parent)},
           type: #{inspect(spec.type)},
           updated_at: #{inspect(spec.updated_at)},
@@ -50,7 +54,7 @@ defmodule Honu.Migrations.Generator do
         """
       end
 
-    ["Honu.Migration.install(version: 3)" | statements]
+    ["Honu.Migration.install(version: 4)" | statements]
     |> Enum.join("\n\n")
     |> format()
   end

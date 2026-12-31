@@ -153,7 +153,7 @@ defmodule Honu.UploadTest do
     assert attrs.content_type == "image/png"
     assert attrs.metadata == %{"alt" => "Elixir"}
     assert attrs.byte_size == 34_957
-    assert attrs.checksum == "630523f18b6f5b4d56fa3e1b3510c2ac"
+    assert attrs.checksum == "sha256-6GDIMkaMEHddIDm0E61FjZyKMeUOAGGk3/CrLCwOzpg="
     refute Map.has_key?(attrs, :source)
     refute Map.has_key?(attrs, :path)
     refute Map.has_key?(attrs, :upload)

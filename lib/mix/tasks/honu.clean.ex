@@ -1,16 +1,13 @@
 defmodule Mix.Tasks.Honu.Clean do
   use Mix.Task
 
-  @storage_folder "storage"
-  @do_not_remove [".keep"]
+  @shortdoc "Explains how to clean up Honu files safely"
 
+  @impl true
   def run(_args) do
-    with {:ok, paths} <- File.ls(@storage_folder) do
-      Enum.each(paths, fn p ->
-        if p not in @do_not_remove do
-          File.rm_rf(Path.expand(p, @storage_folder))
-        end
-      end)
-    end
+    Mix.shell().info("""
+    mix honu.clean has been retired. No files were removed.
+    Use Honu.Tide.run(MyApp.Repo) to clean up expired and detached blobs.
+    """)
   end
 end

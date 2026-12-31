@@ -3,8 +3,10 @@ defmodule Honu do
 
   alias Honu.Attachments.Blob
 
+  @type service_error :: {:unknown_service | :invalid_service, String.t()}
   @type storage_error :: {:storage, :put | :read, atom() | {:http, integer()}}
-  @type upload_error :: {:source, atom()} | :key_conflict | :lease_lost | storage_error()
+  @type upload_error ::
+          {:source, atom()} | :key_conflict | :lease_lost | storage_error() | service_error()
 
   @doc """
   Stages new files in a valid attachment changeset before a transaction.
@@ -13,7 +15,8 @@ defmodule Honu do
 
   The database prefix defaults to the parent's prefix. Accepts the same
   options as `upload_blob/2`. Save the returned changeset with the same
-  repo and prefix.
+  repo and prefix. A field's `:service` name or selector takes precedence
+  over the per-call fallback. Previously staged blobs keep their service.
 
   Saving the parent attaches the staged files. If the transaction rolls
   back, the files remain staged.
@@ -22,12 +25,12 @@ defmodule Honu do
   defdelegate upload(changeset, opts \\ []), to: Honu.Changeset
 
   @doc """
-  Reserves and uploads one file outside a transaction on Honu schema v4.
+  Reserves and uploads one file outside a transaction on Honu schema v5.
   Accepts a normalized upload, a trusted path or another uploadable source.
   Returns `{:ok, blob}` or `{:error, reason}`.
 
-  Override `:repo` and `:storage` from the Honu storage configuration per
-  call. Use `:prefix` for the database and `:storage_opts` for adapter options.
+  Choose a configured `:service` or use the default. Override the database
+  with `:repo` and `:prefix`. Only `:timeout` is accepted in `:storage_opts`.
   Set `:checksum_algorithm` to `:sha256` (default), `:sha512` or `:md5` to override
   the algorithm configured in `Honu.Storage` for this upload. Reads use the
   algorithm stored in each blob's checksum.
@@ -42,10 +45,11 @@ defmodule Honu do
   @doc """
   Reads a live staged or attached blob for trusted application code.
   Checks the current database record, using the blob's prefix by default.
-  Accepts `:repo`, `:prefix`, `:storage` and `:storage_opts`. Returns
+  Uses the stored service. Accepts `:repo`, `:prefix` and `:storage_opts` (timeout only). Returns
   `{:ok, bytes}` or `{:error, reason}`, including `:not_found` for denied reads.
   """
-  @spec read_blob(Blob.t(), keyword()) :: {:ok, binary()} | {:error, :not_found | storage_error()}
+  @spec read_blob(Blob.t(), keyword()) ::
+          {:ok, binary()} | {:error, :not_found | storage_error() | service_error()}
   defdelegate read_blob(blob, opts \\ []), to: Blob, as: :read
 
   @doc """
@@ -78,7 +82,10 @@ defmodule Honu do
 
   @type purge_error ::
           {:purge_pending, Ecto.UUID.t(),
-           :lease_lost | :finalization_failed | {:storage, :delete, Honu.Storage.reason()}}
+           :lease_lost
+           | :finalization_failed
+           | service_error()
+           | {:storage, :delete, Honu.Storage.reason()}}
 
   @doc """
   Detaches an authorized attachment and immediately attempts file deletion.
@@ -88,7 +95,7 @@ defmodule Honu do
   With `{:error, {:purge_pending, blob_id, reason}}` the removal has committed.
   Tide can finish the cleanup. Do not retry the original detach.
 
-  Accepts `:repo`, `:storage`, `:storage_opts` and `:purge_lease_seconds` (default 300).
+  Accepts `:repo`, `:storage_opts` (timeout only) and `:purge_lease_seconds` (default 300).
   """
   @spec purge(struct(), keyword()) :: {:ok, struct()} | {:error, :stale | purge_error()}
   defdelegate purge(attachment, opts \\ []), to: Honu.Attachments.BlobPurge
@@ -115,6 +122,7 @@ defmodule Honu do
       |> Repo.insert()
 
   Pass a saved parent and the blob returned by `upload_blob/2`.
+  Check any mandatory placement rule against `blob.service_name` first.
   Insert with the same repo and prefix. Honu sets the association name,
   owner and blob. The attachment schema validates the remaining attributes.
   To replace a single attachment, preload it and use

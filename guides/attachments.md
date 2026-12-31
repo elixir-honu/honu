@@ -40,8 +40,8 @@ You can also upload a single file and read it before attaching it.
 
 A missing local file returns `{:error, {:source, :enoent}}`. A storage
 timeout during upload returns `{:error, {:storage, :put, :timeout}}`.
-Use `:repo`, `:prefix` and `:storage` to override the defaults. Pass adapter
-options in `:storage_opts`, for example `storage_opts: [timeout: 30_000]`.
+Use `:repo` and `:prefix` to select the database scope. The only per-call
+adapter setting is a timeout, for example `storage_opts: [timeout: 30_000]`.
 
 For a single upload, pass the algorithm as a top-level option.
 Use trusted application settings for this choice.
@@ -54,6 +54,47 @@ Use trusted application settings for this choice.
 The same option on `Honu.upload(changeset, checksum_algorithm: :sha512)`
 applies to all new files in the changeset. See the
 [available algorithms and S3 headers](installation.md#checksum-algorithms).
+
+## Choosing a service
+
+With [named services](installation.md#named-services), a field's name or
+selector wins over `Honu.upload(changeset, service: :books)`. Fields with
+neither use the per-call fallback, then the global default. Honu calls
+each selector once per field with new files, passing the validated parent
+including pending changes. An unknown destination invalidates the batch
+before any reservation. Never take a service name from form input.
+
+Standalone staging uses the explicit name or the global default.
+
+```elixir
+{:ok, blob} = Honu.upload_blob(path, service: :books, prefix: tenant.prefix)
+"books" = blob.service_name
+```
+
+The Ecto `:prefix` selects a PostgreSQL schema. A service's configured
+`:prefix` is a physical subdirectory or object path. One never sets the
+other. Use separate private roots or buckets when tenants need physical
+isolation. Object keys are unique within each blob table. Run cleanup once
+per repo and database prefix, with access to every service used there.
+Before version 5, multiple physical locations within one database scope
+require a [reviewed inventory](upgrading_to_0_5.md) before cleanup can resume.
+
+Changing the default or a field affects future uploads. `put_attachment/4`
+and `Honu.build_attachment/4` keep an already staged blob's service.
+If placement is mandatory, enforce it in trusted code before accepting a
+staged blob. Use a fresh upload for a different destination. Removing a
+service makes its files unavailable. Reads return `{:error, {:unknown_service, name}}`,
+signed routes return 404 and purges stay pending until you restore the entry.
+
+## Transfer memory
+
+File hashing and Disk writes use 64 KiB chunks. S3 uploads and adapter
+reads buffer whole files. Verified Disk downloads buffer the entire file
+and send the exact bytes that passed verification. Budget at least one
+file per concurrent buffered transfer, plus HTTP buffers, copies and other
+application memory. For example, four simultaneous 100 MiB S3 uploads can
+hold at least 400 MiB of file data. Enforce upload and concurrency limits.
+Presigned S3 downloads send bytes directly from storage to the client.
 
 ## Saving staged attachments
 

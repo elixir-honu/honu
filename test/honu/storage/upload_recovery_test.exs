@@ -1,5 +1,6 @@
 defmodule Honu.Storage.UploadRecoveryTest do
   use HonuTest.MigrationCase, async: false
+  import HonuTest.StorageConfig
 
   alias Honu.Attachments.Blob
   alias Honu.Storage.S3
@@ -10,14 +11,14 @@ defmodule Honu.Storage.UploadRecoveryTest do
 
   test "an expired reservation identifies a PUT completed after a timeout and a missing scan",
        %{prefix: prefix} = context do
-    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 4)")
+    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 5)")
     opts = [s3_client: delayed_client()]
+    configure_storage(S3, opts)
 
     assert {:error, {:storage, :put, :timeout}} =
              Honu.upload_blob("test/support/images/elixir.png",
                prefix: prefix,
-               storage: S3,
-               storage_opts: [timeout: 200] ++ opts
+               storage_opts: [timeout: 200]
              )
 
     assert_received {:accepted, complete}
@@ -28,7 +29,7 @@ defmodule Honu.Storage.UploadRecoveryTest do
     assert is_binary(blob.operation_id)
     assert blob.status == :uploading
     operation = blob.operation_id
-    assert {:error, :not_found} = Honu.read_blob(blob, storage: S3, storage_opts: opts)
+    assert {:error, :not_found} = Honu.read_blob(blob)
 
     Repo.query!("""
     UPDATE #{prefix}.honu_blobs SET expires_at = timezone('UTC', now()) - interval '1 second'
@@ -36,7 +37,7 @@ defmodule Honu.Storage.UploadRecoveryTest do
 
     key = blob.key
     assert [[^key, ^operation]] = expired(prefix)
-    scan = [storage: S3, storage_opts: opts, prefix: prefix]
+    scan = [prefix: prefix]
 
     assert {:error, %{first_error: {_, {:upload_status, :missing}}}} =
              Tide.purge_deleted_blobs(Repo, scan)

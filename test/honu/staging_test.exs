@@ -1,5 +1,6 @@
 defmodule Honu.StagingTest do
   use HonuTest.MigrationCase, async: false
+  import HonuTest.StorageConfig
 
   import Ecto.Changeset
   import Honu.Changeset
@@ -17,7 +18,7 @@ defmodule Honu.StagingTest do
   @image "test/support/images/elixir.png"
 
   setup %{prefix: prefix} = context do
-    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 4)")
+    assert :ok = migrate(context, 1, "Honu.Migration.install(version: 5)")
     %{options: [prefix: prefix]}
   end
 
@@ -74,6 +75,12 @@ defmodule Honu.StagingTest do
 
     test "an adapter exit leaves an unresolved reservation", context do
       opts = intercept(context.options, fn _, _, _ -> exit(:timeout) end)
+      assert {:error, {:storage, :put, :interrupted}} = Honu.upload_blob(@image, opts)
+      assert states(context.prefix) == ["uploading"]
+    end
+
+    test "an uncatchable transfer exit leaves its owner and reservation alive", context do
+      opts = intercept(context.options, fn _, _, _ -> Process.exit(self(), :kill) end)
       assert {:error, {:storage, :put, :interrupted}} = Honu.upload_blob(@image, opts)
       assert states(context.prefix) == ["uploading"]
     end
@@ -327,7 +334,8 @@ defmodule Honu.StagingTest do
          context do
       %{options: opts, prefix: prefix} = context
       assert {:ok, blob} = Honu.upload_blob(@image, opts)
-      opts = [storage: StagingStorage, storage_opts: [owner: self()]]
+      configure_storage(StagingStorage, owner: self())
+      opts = []
       assert Honu.read_blob(%{blob | checksum: "ignored"}, opts) == File.read(@image)
       assert_received {:read, %{status: :staged}}
 
@@ -521,7 +529,10 @@ defmodule Honu.StagingTest do
     assert Disk.exists?(key) == (timing == :after)
   end
 
-  defp intercept(opts, put), do: [storage: StagingStorage, storage_opts: [put: put]] ++ opts
+  defp intercept(opts, put) do
+    configure_storage(StagingStorage, put: put)
+    opts
+  end
 
   defp states(prefix),
     do: Repo.query!("SELECT status FROM #{prefix}.honu_blobs").rows |> List.flatten()

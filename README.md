@@ -21,6 +21,10 @@ end
 Follow the [installation guide](guides/installation.md) to set up Honu in your application.
 If you already use Honu, see [Upgrading to 0.5.0](guides/upgrading_to_0_5.md).
 
+[How Honu works](guides/architecture.md) follows an upload from staging
+through attachment and cleanup. Use [named services](guides/installation.md#named-services)
+to store files on Disk and multiple S3 providers in the same schema.
+
 ## Quick start
 
 To give each user an avatar, add `use Honu.Schema` to your user module
@@ -49,14 +53,14 @@ Cast the file from the form and upload it before saving the user.
 def create_user(params) do
   %User{}
   |> Ecto.Changeset.cast(params, [:username])
-  |> Honu.Changeset.cast_attachment(:avatar)
+  |> Honu.Changeset.cast_attachment(:avatar, require_detected_type: true)
   |> Honu.upload()
   |> Repo.insert()
 end
 ```
 
 The [user avatar guide](guides/user_avatar.md) shows the migration,
-attachment schema and upload form. [LiveView uploads](guides/live_view.md)
+attachment schema, image allowlist and upload form. [LiveView uploads](guides/live_view.md)
 use the same changeset. See [Working with attachments](guides/attachments.md)
 for collections and transactions, and [Tide](guides/tide.md) for cleanup.
 

@@ -75,7 +75,7 @@ defmodule Honu.MigrationV3Test do
              ]
 
       assert version(prefix) == 3
-      assert version("public") == 4
+      assert version("public") == 5
 
       assert :ok = Migrator.down(Repo, 4, upgrade, opts)
       assert :ok = Migrator.down(Repo, 3, upgrade, opts)
@@ -106,6 +106,8 @@ defmodule Honu.MigrationV3Test do
 
       assert :ok = Migrator.up(Repo, 3, upgrade, opts)
 
+      Repo.query!("UPDATE #{prefix}.honu_blobs SET checksum = md5(key)")
+      upgrade_from_v3(context)
       user = Repo.one!(User, prefix: prefix) |> Repo.preload(avatar: :blob)
       book = Repo.one!(Book, prefix: prefix) |> Repo.preload(pages: :blob)
       assert Honu.attached?(user.avatar)
@@ -253,7 +255,7 @@ defmodule Honu.MigrationV3Test do
       Repo.query!("CREATE TABLE #{prefix}.books (id bigint PRIMARY KEY)")
       Repo.query!("INSERT INTO #{prefix}.users VALUES (1)")
       Repo.query!("INSERT INTO #{prefix}.books VALUES (1)")
-      assert :ok = migrate(context, 1, Generator.install([Book, User]))
+      assert :ok = migrate(context, 1, Generator.install([Book, User], 3))
       :ok
     end
 
@@ -411,7 +413,7 @@ defmodule Honu.MigrationV3Test do
 
       assert :ok =
                migrate(context, 2, """
-               Honu.Migration.add_table("custom_assets", version: 4, parent: "assets", type: :binary_id,
+               Honu.Migration.add_table("custom_assets", version: 3, parent: "assets", type: :binary_id,
                  updated_at: false, fields: %{"owner's photo" => :one})
                """)
 

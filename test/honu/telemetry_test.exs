@@ -1,5 +1,6 @@
 defmodule Honu.TelemetryTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
+  import HonuTest.StorageConfig
 
   import HonuTest.SchemaFixtures
 
@@ -11,7 +12,7 @@ defmodule Honu.TelemetryTest do
 
   @image "test/support/images/elixir.png"
   @past ~U[2020-01-01 00:00:00.000000Z]
-  @spans for operation <- [:upload, :purge, :tide],
+  @spans for operation <- [:upload, :read, :purge, :tide],
              phase <- [:start, :stop, :exception],
              do: [:honu, operation, phase]
   @events @spans ++
@@ -55,6 +56,17 @@ defmodule Honu.TelemetryTest do
     refute_received {[:upload, _], _, _}
   end
 
+  test "read spans include only the current identity and never the returned bytes" do
+    blob = blob_fixture()
+    assert {:ok, bytes} = Honu.read_blob(%{blob | service_name: "other"})
+    assert_received {[:read, :start], _, %{storage: Disk, service_name: "default"} = start}
+    assert_received {[:read, :stop], %{byte_size: size}, stop}
+    assert size == byte_size(bytes)
+    assert stop == Map.put(start, :result, :ok)
+    assert start.blob_id == blob.id
+    refute bytes in Map.values(stop)
+  end
+
   test "a handled storage failure sees the start event before I/O and emits a safe stop event" do
     owner = self()
 
@@ -64,10 +76,9 @@ defmodule Honu.TelemetryTest do
     end
 
     assert {:error, {:storage, :put, :failed}} =
-             Honu.upload_blob(@image,
-               storage: StagingStorage,
-               storage_opts: [put: put, token: "secret"]
-             )
+             with_storage(StagingStorage, [put: put, token: "secret"], fn ->
+               Honu.upload_blob(@image)
+             end)
 
     assert_received {first, _, start}
     assert first == [:upload, :start]
@@ -80,6 +91,7 @@ defmodule Honu.TelemetryTest do
     assert Enum.sort(Map.keys(start)) == [
              :blob_id,
              :operation_id,
+             :service_name,
              :storage,
              :telemetry_span_context
            ]
@@ -99,7 +111,7 @@ defmodule Honu.TelemetryTest do
     reason = {:storage, :delete, :eacces}
 
     assert {:error, {:purge_pending, ^id, ^reason}} =
-             Honu.purge(avatar, storage: PurgeStorage, storage_opts: [delete: fail])
+             with_storage(PurgeStorage, [delete: fail], fn -> Honu.purge(avatar) end)
 
     assert_received {[:purge, :start], _, %{blob_id: ^id, storage: PurgeStorage} = start}
     assert_received {[:purge, :stop], _, stop}
@@ -132,6 +144,7 @@ defmodule Honu.TelemetryTest do
                operation_id: blob.operation_id,
                expires_at: @past,
                storage: Disk,
+               service_name: "default",
                reason: reason
              }
     end
@@ -151,7 +164,7 @@ defmodule Honu.TelemetryTest do
     end
 
     assert {:error, {:storage, :put, :timeout}} =
-             Honu.upload_blob(@image, storage: StagingStorage, storage_opts: [put: put])
+             with_storage(StagingStorage, [put: put], fn -> Honu.upload_blob(@image) end)
 
     assert_received {[:upload, :start], _, %{blob_id: id, operation_id: operation}}
     assert_received {[:upload, :stop], _, %{result: :error, reason: {:storage, :put, :timeout}}}
@@ -183,7 +196,7 @@ defmodule Honu.TelemetryTest do
     end
 
     assert {:ok, 0} =
-             Tide.run(Repo, storage: PurgeStorage, storage_opts: [upload_status: inspect_upload])
+             with_storage(PurgeStorage, [upload_status: inspect_upload], fn -> Tide.run(Repo) end)
 
     refute_received {[:tide, :recovered_upload], _, _}
     assert Repo.get!(Blob, blob.id).operation_id == new_operation
@@ -193,7 +206,8 @@ defmodule Honu.TelemetryTest do
     upload = interrupted_upload()
     operation = upload.operation_id
     owned = fn _, _ -> :owned end
-    opts = [storage: PurgeStorage, storage_opts: [upload_status: owned], retention_seconds: 3600]
+    configure_storage(PurgeStorage, upload_status: owned)
+    opts = [retention_seconds: 3600]
 
     assert {:ok, 0} = Tide.run(Repo, opts)
     assert_received {[:tide, :recovered_upload], %{count: 1}, %{operation_id: ^operation}}
@@ -231,7 +245,7 @@ defmodule Honu.TelemetryTest do
   end
 
   def in_transaction?, do: false
-  def one!(_query), do: raise("secret database error")
+  def query!(_, _, _), do: raise("secret database error")
 
   defp interrupted_upload do
     blob_fixture()

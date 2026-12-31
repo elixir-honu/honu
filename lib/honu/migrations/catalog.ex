@@ -66,7 +66,7 @@ defmodule Honu.Migrations.Catalog do
     {candidates(references, prefix), problems ++ missing_or_duplicate, references}
   end
 
-  # Version 4 needs only the tables that reference honu_blobs, without any
+  # Version 4 and later need only the tables that reference honu_blobs, without any
   # application schemas. Verify both foreign keys after collecting the names.
   def attachment_tables!(repo, prefix) do
     names = repo |> references(prefix, []) |> candidates(prefix)
@@ -104,7 +104,7 @@ defmodule Honu.Migrations.Catalog do
          },
          version
        ),
-       do: version in [3, 4]
+       do: version in [3, 4, 5]
 
   defp expected?(%{columns: ["blob_id"], keys: ["id"], target: @blobs}, version),
     do: version in [1, 2]
@@ -162,7 +162,7 @@ defmodule Honu.Migrations.Catalog do
     SELECT pg_catalog.obj_description(c.oid, 'pg_class')
     FROM pg_catalog.pg_class c
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind = 'r'
+    WHERE n.nspname = COALESCE($1::name, current_schema()) AND c.relname = $2 AND c.relkind = 'r'
     """
 
     case repo.query!(sql, [prefix, table], log: false).rows do

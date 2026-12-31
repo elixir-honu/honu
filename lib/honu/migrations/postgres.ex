@@ -8,6 +8,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
     alias Honu.Migrations.Catalog
     alias Honu.Migrations.V3
     alias Honu.Migrations.V4
+    alias Honu.Migrations.V5
 
     @blobs "honu_blobs"
 
@@ -20,12 +21,13 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       execute(
         fn ->
-          if version in [3, 4], do: V3.install(repo, prefix)
+          if version in [3, 4, 5], do: V3.install(repo, prefix)
+          if version == 5, do: V5.migrate(repo, prefix, 5, [])
           Catalog.mark(repo, prefix, @blobs, version, nil)
         end,
         fn ->
           ensure_removable!(repo, prefix, @blobs, version)
-          if version in [3, 4], do: V3.drop_function(repo, prefix)
+          if version in [3, 4, 5], do: V3.drop_function(repo, prefix)
         end
       )
     end
@@ -55,7 +57,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
         add(:id, :binary_id, primary_key: true)
         add(:name, :string, null: false)
 
-        if version in [3, 4] do
+        if version in [3, 4, 5] do
           add(:blob_id, :binary_id)
         else
           add(
@@ -81,7 +83,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
       execute(
         fn ->
-          if version in [3, 4], do: V3.add_table(repo, prefix, name, opts[:fields])
+          if version in [3, 4, 5], do: V3.add_table(repo, prefix, name, opts[:fields])
           Catalog.mark(repo, prefix, name, version, nil)
         end,
         fn -> ensure_removable!(repo, prefix, name, version) end
@@ -89,12 +91,19 @@ if Code.ensure_loaded?(Ecto.Migration) do
     end
 
     def upgrade(opts) do
-      opts = Keyword.validate!(opts, [:from, :to, :tables])
+      opts = Keyword.validate!(opts, [:from, :to, :tables, :service_name, :service_names])
       from = Keyword.fetch!(opts, :from)
       to = version!(opts[:to])
       tables = opts[:tables]
+      services = Keyword.take(opts, [:service_name, :service_names])
 
       cond do
+        from == 4 and to == 5 and is_nil(tables) ->
+          :ok
+
+        services != [] ->
+          raise ArgumentError, "service mappings require from: 4, to: 5"
+
         from == 3 and to == 4 and is_nil(tables) ->
           :ok
 
@@ -103,18 +112,18 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
         true ->
           raise ArgumentError,
-                "expected an upgrade to version 2 or 3 with a map of tables, or from: 3, to: 4"
+                "expected an upgrade to version 2 or 3 with a map of tables, from: 3, to: 4 or from: 4, to: 5"
       end
 
       {repo, prefix} = context!()
 
       execute(
-        fn -> migrate(repo, prefix, tables, from, to) end,
-        fn -> migrate(repo, prefix, tables, to, from) end
+        fn -> migrate(repo, prefix, tables, from, to, services) end,
+        fn -> migrate(repo, prefix, tables, to, from, services) end
       )
     end
 
-    defp migrate(repo, prefix, tables, from, to) do
+    defp migrate(repo, prefix, tables, from, to, services) do
       names =
         if 4 in [from, to] do
           V4.lock_and_discover(repo, prefix)
@@ -137,6 +146,7 @@ if Code.ensure_loaded?(Ecto.Migration) do
 
         [^from] ->
           cond do
+            5 in [from, to] -> V5.migrate(repo, prefix, to, services)
             4 in [from, to] -> V4.migrate(repo, prefix, to)
             3 in [from, to] -> V3.migrate(repo, prefix, tables, from, to)
             true -> :ok
@@ -185,10 +195,10 @@ if Code.ensure_loaded?(Ecto.Migration) do
       end
     end
 
-    defp timestamp_options(version) when version in [3, 4], do: [type: :utc_datetime_usec]
+    defp timestamp_options(version) when version in [3, 4, 5], do: [type: :utc_datetime_usec]
     defp timestamp_options(2), do: []
 
-    defp version!(version) when version in [2, 3, 4], do: version
+    defp version!(version) when version in [2, 3, 4, 5], do: version
 
     defp version!(version),
       do: raise(ArgumentError, "unsupported Honu target version #{inspect(version)}")

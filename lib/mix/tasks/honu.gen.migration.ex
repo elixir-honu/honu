@@ -8,6 +8,10 @@ if Code.ensure_loaded?(Ecto.Migrator) do
     @shortdoc "Generates a versioned Honu migration for review"
     @moduledoc """
     Generates the next upgrade for the installed Honu database version.
+    Version 4 upgrades to version 5. For a populated table use --service-name
+    with the verified legacy location or edit the migration to supply a
+    complete :service_names map. Omission is safe only on empty tables.
+
     Version 3 upgrades to version 4 without application schemas. Schedule
     downtime for the checksum conversion. Rolling back requires MD5 on all blobs.
 
@@ -16,6 +20,7 @@ if Code.ensure_loaded?(Ecto.Migrator) do
     migration, run the generator again to prepare version 4.
 
         mix honu.gen.migration --dry-run
+        mix honu.gen.migration --dry-run --service-name default
         mix honu.gen.migration -r MyApp.Repo
         mix honu.gen.migration --install --schema MyApp.Post
 
@@ -37,7 +42,13 @@ if Code.ensure_loaded?(Ecto.Migrator) do
 
     @impl true
     def run(args) do
-      {repo, opts} = parse!("honu.gen.migration", args, install: :boolean, prefix: :string)
+      {repo, opts} =
+        parse!("honu.gen.migration", args,
+          install: :boolean,
+          prefix: :string,
+          service_name: :string
+        )
+
       generate(repo, opts)
     end
 
@@ -73,9 +84,9 @@ if Code.ensure_loaded?(Ecto.Migrator) do
 
       {name, body} =
         if opts[:install] do
-          {"install_honu_v4", Generator.install(schemas(schema_names))}
+          {"install_honu_v5", Generator.install(schemas(schema_names))}
         else
-          upgrade(repo, opts[:prefix], schema_names)
+          upgrade(repo, opts[:prefix], schema_names, opts[:service_name])
         end
 
       if opts[:dry_run] do
@@ -107,7 +118,7 @@ if Code.ensure_loaded?(Ecto.Migrator) do
       end
     end
 
-    defp upgrade(repo, requested, schema_names) do
+    defp upgrade(repo, requested, schema_names, service_name) do
       result =
         Ecto.Migrator.with_repo(repo, fn repo ->
           prefix = Catalog.prefix(repo, requested)
@@ -123,7 +134,10 @@ if Code.ensure_loaded?(Ecto.Migrator) do
               :checksums
 
             4 ->
-              Mix.raise("Honu is already at version 4 in #{prefix}")
+              :services
+
+            5 ->
+              Mix.raise("Honu is already at version 5 in #{prefix}")
 
             version ->
               Mix.raise("unsupported Honu version #{version} in #{prefix}")
@@ -131,6 +145,17 @@ if Code.ensure_loaded?(Ecto.Migrator) do
         end)
 
       case result do
+        {:ok, :services, _} ->
+          if service_name do
+            Honu.Storage.Service.name!(service_name)
+          else
+            Mix.shell().info(
+              "Populated tables require --service-name or a reviewed :service_names map."
+            )
+          end
+
+          {"upgrade_honu_to_v5", Generator.upgrade_services(service_name)}
+
         {:ok, :checksums, _} ->
           {"upgrade_honu_to_v4", Generator.upgrade_checksums()}
 

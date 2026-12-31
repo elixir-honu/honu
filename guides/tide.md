@@ -28,10 +28,16 @@ all batches. To enqueue a single pass, use
 |> Oban.insert()
 ```
 
-Use the same repo, database prefix and storage location as the uploads.
-Manual runs and the GenServer accept `:prefix`, `:storage` and `:storage_opts`.
-The Oban worker uses the configured repo and storage. Its job arguments
-accept `batch_size`, `retention_seconds` and `purge_lease_seconds`.
+Run one pass per repo and PostgreSQL schema. Each candidate uses its
+recorded service, including when several providers share the same adapter.
+Manual runs and the GenServer accept `:prefix` and a timeout in `:storage_opts`.
+Oban uses the configured repo. Its job arguments accept `prefix`,
+`batch_size`, `retention_seconds` and `purge_lease_seconds`. Only enqueue
+trusted database prefixes. Jobs are unique per prefix while incomplete.
+
+The old `mix honu.clean` task now prints guidance and leaves files alone.
+Never run cleanup against an unverified mixed inventory on older versions.
+Each pass can claim any eligible row within the database scope.
 
 ## Retention and retries
 
@@ -70,9 +76,37 @@ after a crash. A missing object can still arrive later.
 Tide leaves unverified uploads reserved and checks them again on the next
 pass. Investigate these files before removing them. Never reuse storage keys.
 
+## Troubleshooting unresolved uploads
+
+Start with `[:honu, :tide, :unresolved_upload]`. Match `blob_id` and
+`operation_id` to the correct repo, prefix and `service_name`. Check the
+client endpoint, bucket or private root and provider logs for that exact
+operation. Use this read-only inventory, replacing `public` with the target
+schema. Omit `service_name` on v4.
+
+```sql
+SELECT id, service_name, key, operation_id, expires_at
+FROM public.honu_blobs
+WHERE status = 'uploading'
+  AND expires_at <= timezone('UTC', clock_timestamp())
+ORDER BY expires_at, id;
+```
+
+| Reason | Next step |
+| --- | --- |
+| `:missing` | Allow time for a late write and retry the pass. Keep the reservation. |
+| `:conflict` or `:unsupported` | Verify ownership manually. Disk cannot attribute a crashed write. For S3 compare `x-amz-meta-honu-upload-id` with `operation_id`. |
+| `:timeout`, `:transport` or `{:http, code}` | Check access, endpoint, permissions for HEAD and DELETE, connectivity and timeout settings. |
+| `{:unknown_service, name}` or `{:invalid_service, name}` | Restore the exact service mapping and run `Honu.Storage.validate_services/2` before retrying. |
+
+Never infer ownership from a matching key or an expired lease. Keep the
+row and escalate for manual review if evidence is insufficient. A confirmed
+write enters retention. A separate failed purge leaves a retryable mark
+or a lease that Tide can reclaim after expiry.
+
 ## Telemetry
 
-Honu emits events for uploads, purges and Tide. Your application can use
+Honu emits events for uploads, trusted reads, purges and Tide. Your application can use
 them for logs, metrics or alerts. Honu installs no handlers. The GenServer
 still logs a failed pass and Disk warns if it cannot remove an incomplete
 write.
@@ -96,6 +130,7 @@ defmodule MyApp.HonuEvents do
   def handle_event(_event, _measurements, metadata, _config) do
     Logger.warning(
       "Honu could not verify upload #{metadata.operation_id} for blob #{metadata.blob_id}",
+      service_name: metadata.service_name,
       storage: metadata.storage,
       reason: metadata.reason,
       expires_at: metadata.expires_at
@@ -110,6 +145,10 @@ stop event. Each Tide pass reports every unresolved upload it checks, using
 the same blob and operation IDs as the original upload. Use these IDs to
 look up the reservation or group repeated alerts. The database row survives
 a restart even if no handler was listening.
+
+A Tide span reports `storage: :mixed` when multiple services are configured.
+Each blob event identifies the service name and adapter, or `:unavailable`
+when lookup fails. Avoid logging credentials, signed URLs and raw errors.
 
 Handlers run in the calling process. Keep them fast and avoid storage or
 database calls. See `Honu.Telemetry` for the event names, measurements,

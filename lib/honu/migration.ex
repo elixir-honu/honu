@@ -6,6 +6,7 @@ defmodule Honu.Migration do
   schema. Version 2 records the reviewed inventory on the participating tables.
   Version 3 enforces ownership and marks detached blobs for deletion.
   Version 4 prefixes each Base64 checksum with its algorithm.
+  Version 5 records the storage service for each blob.
   Run `mix honu.gen.migration` to prepare an upgrade or pass `--install` for a
   fresh database. Review every field and cardinality before migrating.
 
@@ -21,13 +22,23 @@ defmodule Honu.Migration do
     Catalog.version(repo, Catalog.prefix(repo, opts[:prefix]), opts[:table])
   end
 
+  @doc false
+  def ensure_current!(repo, prefix) do
+    version = Catalog.version(repo, prefix, "honu_blobs")
+
+    if version != 5 do
+      raise ArgumentError,
+            "Honu requires version 5 in #{inspect(repo)} (prefix #{inspect(prefix)}), found #{version}. Run mix honu.gen.migration and migrate before writing or cleaning up"
+    end
+  end
+
   if Code.ensure_loaded?(Ecto.Migration) do
     alias Honu.Migrations.Postgres
 
     @doc """
     Creates the shared blob table. Rolling back removes the empty table.
 
-        Honu.Migration.install(version: 4)
+        Honu.Migration.install(version: 5)
     """
     defdelegate install(opts), to: Postgres
 
@@ -36,7 +47,7 @@ defmodule Honu.Migration do
     as the blob table. Add application columns and indexes with Ecto afterwards.
 
         Honu.Migration.add_table("honu_post_attachments",
-          version: 4,
+          version: 5,
           parent: "posts",
           type: :binary_id,
           fields: %{"cover" => :one, "images" => :many},
@@ -46,6 +57,13 @@ defmodule Honu.Migration do
     defdelegate add_table(name, opts), to: Postgres
 
     @doc """
+    Version 5 records the verified location of every existing blob. Supply a
+    literal name for one location, or a :service_names map from blob UUID
+    strings to names for a mixed inventory. With a map, :service_name is
+    used only for rollback. Downgrade requires all rows to match it.
+
+        Honu.Migration.upgrade(from: 4, to: 5, service_name: "default")
+
     Version 4 converts existing MD5 hex to prefixed Base64 during downtime.
     It discovers the attachment tables from the database. Rollback requires
     every blob to have a valid prefixed MD5 checksum.

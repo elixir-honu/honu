@@ -17,8 +17,10 @@ defmodule Honu.Attachments.BlobQuery do
     end
   end
 
-  def attached_by_key(repo, key) do
-    repo.get_by(Blob, key: key, status: :attached)
+  def attached(repo, nil, key, nil), do: repo.get_by(Blob, key: key, status: :attached)
+
+  def attached(repo, id, key, prefix) do
+    repo.get_by(Blob, [id: id, key: key, status: :attached], prefix: prefix)
   end
 
   def readable(repo, %Blob{id: id, key: key}, prefix) when is_binary(id) and is_binary(key) do

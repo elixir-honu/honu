@@ -30,7 +30,7 @@ Use the following in the generated migration, changing `:id` to
 ```elixir
 def change do
   Honu.Migration.add_table("honu_user_attachments",
-    version: 4,
+    version: 5,
     parent: "users",
     type: :id,
     fields: %{"avatar" => :one}
@@ -83,7 +83,7 @@ defmodule MyApp.Accounts.User do
   use Honu.Schema
 
   import Ecto.Changeset
-  import Honu.Changeset, only: [cast_attachment: 2]
+  import Honu.Changeset, only: [cast_attachment: 3]
 
   alias MyApp.Attachments.UserAttachment
 
@@ -99,10 +99,25 @@ defmodule MyApp.Accounts.User do
     user
     |> cast(attrs, [:username])
     |> validate_required([:username])
-    |> cast_attachment(:avatar)
+    |> cast_attachment(:avatar, require_detected_type: true)
+    |> validate_change(:avatar, fn :avatar, child ->
+      case get_change(child, :blob) do
+        nil -> []
+        blob ->
+          if get_field(blob, :content_type) in ~w(image/png image/jpeg image/webp),
+            do: [],
+            else: [avatar: "must be a PNG, JPEG or WebP image"]
+      end
+    end)
   end
 end
 ```
+
+Strict detection requires a recognized signature. The allowlist rejects
+other recognized formats, such as PDF. Apply size limits and any additional
+image validation before storage. For [named services](installation.md#named-services),
+add `service: :avatars` to `has_one_attached` to place avatars on the
+chosen provider. Other fields can use Disk or a different provider.
 
 In the accounts context, stage the files from the validated form before saving.
 
@@ -148,7 +163,7 @@ the file field sends a `Plug.Upload`.
 ```
 
 With the [read routes](../README.md#signed-read-links) mounted at `/honu`,
-load the avatar with `Repo.preload(user, avatar: :blob)` before rendering.
+authorize the viewer and load the avatar with `Repo.preload(user, avatar: :blob)` before rendering.
 
 ```heex
 <img

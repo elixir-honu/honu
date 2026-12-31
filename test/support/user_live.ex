@@ -33,7 +33,7 @@ defmodule HonuTest.UserLive do
   end
 
   defp avatar_options(session) do
-    [accept: ~w(.png .jpg), max_entries: session["max_avatars"] || 1]
+    [accept: ~w(.png .jpg .webp), max_entries: session["max_avatars"] || 1]
   end
 
   @impl true

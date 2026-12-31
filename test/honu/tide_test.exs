@@ -1,5 +1,6 @@
 defmodule Honu.TideTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
+  import HonuTest.StorageConfig
 
   import HonuTest.SchemaFixtures
 
@@ -89,7 +90,7 @@ defmodule Honu.TideTest do
 
     for {adapter, reason} <- [{PurgeStorage, :timeout}, {HonuTest.StagingStorage, :unsupported}] do
       assert {:error, %{failed: 1, first_error: {^id, {:upload_status, ^reason}}}} =
-               Tide.run(Repo, storage: adapter, storage_opts: [upload_status: fail])
+               with_storage(adapter, [upload_status: fail], fn -> Tide.run(Repo) end)
 
       assert Repo.get!(Blob, id).operation_id == blob.operation_id
       assert Disk.exists?(blob)
@@ -111,10 +112,9 @@ defmodule Honu.TideTest do
       end
 
       assert {:ok, 0} =
-               Tide.run(Repo,
-                 storage: PurgeStorage,
-                 storage_opts: [upload_status: inspect_upload]
-               )
+               with_storage(PurgeStorage, [upload_status: inspect_upload], fn ->
+                 Tide.run(Repo)
+               end)
 
       saved = Repo.get!(Blob, upload.id)
       for {field, value} <- changes, do: assert(Map.fetch!(saved, field) == value)

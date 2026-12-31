@@ -4,7 +4,7 @@ defmodule Honu.Attachments.Params do
   alias Honu.Attachments.Blob
   alias Honu.Upload
 
-  @reserved ~w(name record record_id blob blob_id key path upload pending_upload attachment_type
+  @reserved ~w(name service service_name record record_id blob blob_id key path upload pending_upload attachment_type
                checksum byte_size filename content_type declared_content_type detected_content_type metadata)
 
   def prepare(parent, association, value, mode, upload_opts) do

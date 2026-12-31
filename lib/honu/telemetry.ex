@@ -1,27 +1,31 @@
 defmodule Honu.Telemetry do
   @moduledoc """
-  Honu emits Telemetry events for each upload, purge and Tide pass.
+  Honu emits Telemetry events for uploads, trusted reads, purges and Tide.
   The host application chooses the handlers. No handler is installed by default.
 
   ## Timed operations
 
-  The prefixes `[:honu, :upload]`, `[:honu, :purge]` and `[:honu, :tide]`
+  The prefixes `[:honu, :upload]`, `[:honu, :read]`, `[:honu, :purge]` and `[:honu, :tide]`
   each emit `:start` followed by `:stop` or `:exception`.
 
   * `:start` measures `:system_time` and `:monotonic_time`.
   * `:stop` measures `:duration` and `:monotonic_time`. Metadata includes
-    `:result` (`:ok` or `:error`). Upload and purge events measure `:byte_size`
+    `:result` (`:ok` or `:error`). Upload, read and purge events measure `:byte_size`
     and include a normalized `:reason` on error. Tide measures `:purged` and
     `:failed` across all batches.
   * `:exception` measures `:duration` and `:monotonic_time`. Metadata includes
     `:kind` and the exception module or `:redacted` in `:reason`. Honu omits
     exception messages and stack traces and propagates the original failure.
 
-  Times use native units. All three events include the storage module in
+  Times use native units. All spans include the storage module in
   `:storage` and share a `:telemetry_span_context` reference.
 
+  Tide reports `:mixed` for multiple configured services and `:unavailable`
+  when a service cannot be resolved. Blob events include `:service_name`.
+
   Uploads and purges start after committing the reservation or lease, before
-  storage I/O. Their metadata includes `:blob_id` and `:operation_id`. Rejected
+  storage I/O. Reads start after resolving the current row and service.
+  Blob metadata includes `:blob_id` and `:operation_id` (nil on reads). Rejected
   inputs and stale requests that start no transfer emit no transfer events.
   A returned error ends with `:stop`. Killing the process can leave a start
   event without a matching end event.
@@ -78,7 +82,12 @@ defmodule Honu.Telemetry do
   end
 
   defp metadata(blob, storage) do
-    %{blob_id: blob.id, operation_id: blob.operation_id, storage: storage}
+    %{
+      blob_id: blob.id,
+      service_name: blob.service_name,
+      operation_id: blob.operation_id,
+      storage: storage
+    }
   end
 
   defp span(action, metadata, fun) do

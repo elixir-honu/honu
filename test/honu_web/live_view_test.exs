@@ -1,5 +1,6 @@
 defmodule HonuWeb.LiveViewTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
+  import HonuTest.StorageConfig
 
   import HonuTest.SchemaFixtures
   import Phoenix.LiveViewTest
@@ -86,7 +87,7 @@ defmodule HonuWeb.LiveViewTest do
     end
 
     view = user_form()
-    send(view.pid, {:upload_opts, [storage: StagingStorage, storage_opts: [put: put]]})
+    restore = configure_storage(StagingStorage, put: put)
     upload_avatar(view)
     upload_documents(view)
 
@@ -98,7 +99,7 @@ defmodule HonuWeb.LiveViewTest do
     refute Repo.exists?(User)
     assert Enum.sort(Enum.map(Repo.all(Blob), & &1.status)) == [:staged, :staged, :uploading]
 
-    send(view.pid, {:upload_opts, []})
+    restore.()
     assert submit(view, "pat") =~ "Saved"
     user = Repo.get_by!(User, username: "pat") |> Repo.preload(avatar: :blob, documents: :blob)
     assert Honu.attached?(user.avatar)
@@ -120,6 +121,17 @@ defmodule HonuWeb.LiveViewTest do
 
     assert Enum.sort(Enum.map(updated.documents, & &1.id)) ==
              Enum.sort(Enum.map(user.documents, & &1.id))
+  end
+
+  test "a complete WebP passes strict detection through LiveView and the changeset" do
+    view = user_form()
+    bytes = File.read!("test/support/images/elixir.webp")
+    file = %{name: "avatar.webp", content: bytes, type: "image/webp"}
+    view |> file_input("#user", :avatar, [file]) |> render_upload(file.name)
+    assert submit(view, "pat") =~ "Saved"
+    blob = Repo.one!(Blob)
+    assert blob.content_type == "image/webp"
+    assert Honu.read_blob(blob) == {:ok, bytes}
   end
 
   test "a recognized filename and declared type cannot bypass detection" do

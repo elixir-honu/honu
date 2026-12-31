@@ -1,5 +1,6 @@
 defmodule Honu.PurgeTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
+  import HonuTest.StorageConfig
 
   import HonuTest.SchemaFixtures
 
@@ -41,10 +42,10 @@ defmodule Honu.PurgeTest do
   test "a failed deletion reports a committed detach and can be retried by Tide" do
     avatar = user_with_attachments_fixture().avatar
     id = avatar.blob_id
-    opts = [storage: PurgeStorage, storage_opts: [delete: fn _ -> {:error, :eacces} end]]
+    fail = fn _ -> {:error, :eacces} end
 
     assert {:error, {:purge_pending, ^id, {:storage, :delete, :eacces}}} =
-             Honu.purge(avatar, opts)
+             with_storage(PurgeStorage, [delete: fail], fn -> Honu.purge(avatar) end)
 
     refute Repo.get(UserAttachment, avatar.id)
     assert_marked_for_deletion(avatar.blob)
@@ -97,10 +98,9 @@ defmodule Honu.PurgeTest do
     end
 
     assert {:error, {:purge_pending, ^id, {:storage, :delete, :timeout}}} =
-             Honu.purge_blob(blob,
-               storage: PurgeStorage,
-               storage_opts: [timeout: 100, delete: block]
-             )
+             with_storage(PurgeStorage, [delete: block], fn ->
+               Honu.purge_blob(blob, storage_opts: [timeout: 100])
+             end)
 
     saved = Repo.get!(Blob, id)
     assert saved.status == :purging
@@ -118,7 +118,7 @@ defmodule Honu.PurgeTest do
     fail = fn _ -> raise "private information" end
 
     assert {:error, {:purge_pending, ^id, {:storage, :delete, :failed}}} =
-             Honu.purge_blob(blob, storage: PurgeStorage, storage_opts: [delete: fail])
+             with_storage(PurgeStorage, [delete: fail], fn -> Honu.purge_blob(blob) end)
 
     assert_marked_for_deletion(blob)
     assert :ok = Honu.purge_blob(blob)

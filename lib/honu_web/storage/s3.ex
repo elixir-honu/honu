@@ -5,15 +5,31 @@ defmodule HonuWeb.Storage.S3 do
   @behaviour Storage
 
   unless Code.ensure_loaded?(AWS.S3) do
-    @compile {:no_warn_undefined, [AWS.Client, AWS.S3, :aws_signature]}
+    @compile {:no_warn_undefined, [AWS.Client, AWS.S3, AWS.Util, :aws_signature]}
   end
 
   @impl true
-  def url(_conn, %Blob{} = blob, _opts \\ []) do
-    client = Honu.Storage.S3.client()
+  def url(_conn, %Blob{} = blob, opts \\ []) do
+    client = Honu.Storage.S3.client(opts)
     metadata = AWS.S3.metadata()
-    host = build_host(client, metadata, [])
-    url = client |> build_uri(host, blob.key) |> to_string()
+    host = build_host(client, metadata)
+    path = Honu.Storage.S3.path_for(blob.key, opts) |> AWS.Util.encode_multi_segment_uri()
+    bucket = Honu.Storage.config!(:s3_bucket, opts) |> AWS.Util.encode_uri()
+    response = Storage.response(blob, Keyword.get(opts, :disposition, "inline"))
+
+    query =
+      URI.encode_query(
+        %{
+          "response-content-type" => response.type,
+          "response-content-disposition" => response.header
+        },
+        :rfc3986
+      )
+
+    url =
+      URI.merge("#{client.proto}://#{host}:#{client.port}", "/#{bucket}/#{path}?#{query}")
+      |> to_string()
+
     now = DateTime.utc_now()
 
     :aws_signature.sign_v4_query_params(
@@ -24,6 +40,7 @@ defmodule HonuWeb.Storage.S3 do
       {{now.year, now.month, now.day}, {now.hour, now.minute, now.second}},
       "get",
       url,
+      session_token: client.session_token || :undefined,
       uri_encode_path: false,
       body_digest: "UNSIGNED-PAYLOAD",
       ttl: ttl()
@@ -37,60 +54,29 @@ defmodule HonuWeb.Storage.S3 do
     end
   end
 
-  # https://github.com/aws-beam/aws-elixir/blob/master/lib/aws/request.ex
+  # Match AWS.Request's S3 endpoint selection, including endpoint functions.
+  defp build_host(%{region: "local", endpoint: nil}, _), do: "localhost"
+  defp build_host(%{endpoint: host}, _) when is_binary(host), do: host
 
-  defp build_host(client, metadata, headers) do
-    build_options = %{
+  defp build_host(%{endpoint: fun} = client, metadata) when is_function(fun, 1) do
+    fun.(%{
       region: client.region,
-      endpoint: client.endpoint,
+      endpoint: fun,
       service: metadata.signing_name,
       global?: metadata.global?,
+      hostname: metadata.hostname,
       endpoint_prefix: metadata.endpoint_prefix,
-      account_id: :proplists.get_value("x-amz-account-id", headers, nil)
-    }
-
-    case build_options do
-      %{region: "local", endpoint: nil} ->
-        "localhost"
-
-      %{endpoint: endpoint} when is_binary(endpoint) ->
-        endpoint
-
-      %{endpoint: endpoint_fun} when is_function(endpoint_fun, 1) ->
-        endpoint_fun.(build_options)
-
-      %{global?: true, endpoint: endpoint} ->
-        endpoint = resolve_endpoint_sufix(endpoint)
-
-        build_final_endpoint([metadata.endpoint_prefix, endpoint], build_options)
-
-      %{endpoint: endpoint} ->
-        endpoint = resolve_endpoint_sufix(endpoint)
-
-        build_final_endpoint([metadata.endpoint_prefix, client.region, endpoint], build_options)
-    end
+      account_id: nil
+    })
   end
 
-  defp resolve_endpoint_sufix({:keep_prefixes, sufix}) when is_binary(sufix) do
-    sufix
-  end
-
-  defp resolve_endpoint_sufix(nil), do: AWS.Client.default_endpoint()
-
-  defp build_final_endpoint(parts, options) do
-    parts =
-      if options.endpoint_prefix == "s3-control" do
-        account_id = options.account_id || raise "missing account_id"
-        [account_id | parts]
-      else
-        parts
+  defp build_host(client, metadata) do
+    suffix =
+      case client.endpoint do
+        {:keep_prefixes, suffix} -> suffix
+        nil -> AWS.Client.default_endpoint()
       end
 
-    Enum.join(parts, ".")
-  end
-
-  defp build_uri(client, host, path) do
-    bucket = Honu.Storage.config!(:s3_bucket)
-    URI.merge("#{client.proto}://#{bucket}.#{host}:#{client.port}", path)
+    Enum.join([metadata.endpoint_prefix, client.region, suffix], ".")
   end
 end

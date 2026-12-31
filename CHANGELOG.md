@@ -3,18 +3,29 @@
 ## 0.5.0
 
 See the [upgrade guide](guides/upgrading_to_0_5.md) before deploying.
-Schedule downtime for the checksum conversion.
+Schedule downtime for checksum conversion and the storage inventory.
 
 ### Breaking changes
 
-  * [Honu.Migration] Require database version 4. Rollback requires valid prefixed MD5 checksums on every blob.
+  * [Honu.Migration] Require database version 5. Migrating a populated v4 database requires explicit service names. Rolling back to v4 requires one verified legacy service. Rolling back to v3 also requires canonical MD5 on every blob.
+  * [Honu.Storage] Replace per-call destination overrides with named services. Flat settings remain available as `"default"`.
+  * [HonuWeb] Bind signed routes to the authorized database prefix. Custom web adapters implement `url/3`. S3 links use path-style requests.
+  * [Mix] Retire destructive `mix honu.clean`. Use Tide to remove eligible blobs.
   * [Honu.Storage] Store checksums as `algorithm-<base64_digest>` and default new uploads to SHA-256. Custom adapters must use each blob's stored algorithm.
 
 ### Enhancements
 
   * [Honu] Configure `:checksum_algorithm` globally or per upload. Disk and S3 support SHA-256, SHA-512 and MD5.
-  * [Mix] Generate the version 4 checksum migration with `mix honu.gen.migration` and install version 4 on new databases.
+  * [Honu.Schema] Choose a service per field or with a record selector. Store the service name when staging and use it for reads, signed links, cleanup and telemetry.
+  * [Honu.Storage] Check service registrations with `validate_services/2`.
+  * [Mix] Generate separate v4 and v5 migrations with `mix honu.gen.migration` and install v5 on new databases.
   * [HonuWeb.LiveView] Save LiveView uploads with a form or stage individual files as they arrive
+
+### Bug fixes
+
+  * [HonuWeb] Verify signed Disk downloads before responding. Enforce safe content types, encode filenames and sign S3 response headers, paths and session tokens.
+  * [Honu.Storage] Isolate timed worker failures and keep uncertain writes recoverable.
+  * [Honu.Upload] Recognize WebP files containing image data.
 
 ## 0.4.0
 

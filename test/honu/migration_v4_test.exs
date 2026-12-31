@@ -33,11 +33,14 @@ defmodule Honu.MigrationV4Test do
     assert :ok = Migrator.up(Repo, 2, upgrade, opts)
     assert_versions(prefix, 4)
     assert rows(prefix) == Enum.map(before, fn [@hex, rest] -> [@md5, rest] end)
+    services = compile_change(Generator.upgrade_services("default"))
+    assert :ok = Migrator.up(Repo, 3, services, opts)
     blob = Repo.get_by!(Blob, [status: :attached], prefix: prefix)
 
-    assert Honu.read_blob(blob, storage: Honu.Storage.S3) ==
+    assert Honu.Storage.S3.read(blob) ==
              File.read("test/support/images/elixir.png")
 
+    assert :ok = Migrator.down(Repo, 3, services, opts)
     assert :ok = Migrator.down(Repo, 2, upgrade, opts)
     assert_versions(prefix, 3)
     assert rows(prefix) == before
@@ -161,9 +164,9 @@ defmodule Honu.MigrationV4Test do
     assert :ok = Migrator.up(Repo, 2, module, opts)
     assert_versions(prefix, 4)
 
-    assert_raise Mix.Error, ~r/already at version 4/, fn ->
-      Mix.Tasks.Honu.Gen.Migration.run(args)
-    end
+    assert ExUnit.CaptureIO.capture_io(fn ->
+             Mix.Tasks.Honu.Gen.Migration.run(["--dry-run" | args])
+           end) =~ "from: 4, to: 5"
 
     assert :ok = Migrator.down(Repo, 2, module, opts)
     assert_versions(prefix, 3)
@@ -172,7 +175,7 @@ defmodule Honu.MigrationV4Test do
   defp assert_versions(prefix, expected) do
     assert Catalog.metadata(Repo, prefix, "honu_blobs") == {expected, "blob comment"}
     assert Catalog.metadata(Repo, prefix, "custom_assets") == {expected, "custom comment"}
-    assert version("public") == 4
+    assert version("public") == 5
   end
 
   defp rows(prefix) do

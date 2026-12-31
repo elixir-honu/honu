@@ -50,8 +50,8 @@ defmodule Honu.Storage.S3Test do
 
   test "the download URL uses the configured endpoint, bucket and expiry", %{blob: blob} do
     uri = HonuWeb.Storage.S3.url(Plug.Test.conn(:get, "/"), blob) |> URI.parse()
-    assert uri.host == "test-bucket.s3.example.test"
-    assert uri.path == "/" <> blob.key
+    assert uri.host == "s3.example.test"
+    assert uri.path == "/test-bucket/" <> blob.key
     params = URI.decode_query(uri.query)
     assert params["X-Amz-Expires"] == "300"
     assert params["X-Amz-Signature"] != nil

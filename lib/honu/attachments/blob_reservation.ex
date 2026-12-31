@@ -7,6 +7,7 @@ defmodule Honu.Attachments.BlobReservation do
   alias Honu.Attachments.Blob
 
   def reserve(repo, prefix, attrs, lease) do
+    Honu.Migration.ensure_current!(repo, prefix)
     timestamp = from _ in fragment("SELECT 1"), select: database_now()
     expiry = from _ in fragment("SELECT 1"), select: deadline(lease)
 
@@ -82,7 +83,9 @@ defmodule Honu.Attachments.BlobReservation do
         :staged ->
           from b in Blob,
             prefix: ^Ecto.get_meta(blob, :prefix),
-            where: b.id == ^blob.id and b.key == ^blob.key and b.status == :staged
+            where:
+              b.id == ^blob.id and b.key == ^blob.key and b.service_name == ^blob.service_name and
+                b.status == :staged
       end
 
     query =
@@ -109,7 +112,8 @@ defmodule Honu.Attachments.BlobReservation do
     from b in Blob,
       prefix: ^Ecto.get_meta(blob, :prefix),
       where:
-        b.id == ^blob.id and b.key == ^blob.key and b.status == :uploading and
+        b.id == ^blob.id and b.key == ^blob.key and b.service_name == ^blob.service_name and
+          b.status == :uploading and
           b.operation_id == ^blob.operation_id
   end
 end

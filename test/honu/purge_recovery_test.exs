@@ -1,5 +1,6 @@
 defmodule Honu.PurgeRecoveryTest do
   use HonuTest.MigrationCase, async: false
+  import HonuTest.StorageConfig
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Honu.Attachments.Blob
@@ -17,6 +18,7 @@ defmodule Honu.PurgeRecoveryTest do
   setup %{prefix: prefix} = context do
     legacy(context)
     assert :ok = migrate(context, 3, Generator.upgrade(Generator.tables([Book, User])))
+    upgrade_from_v3(context)
 
     user =
       Ecto.put_meta(%User{}, prefix: prefix)
@@ -118,7 +120,8 @@ defmodule Honu.PurgeRecoveryTest do
       end
     end
 
-    opts = [storage: PurgeStorage, storage_opts: [delete: delete], purge_lease_seconds: 60]
+    restore = configure_storage(PurgeStorage, delete: delete)
+    opts = [purge_lease_seconds: 60]
 
     task =
       Task.Supervisor.async_nolink(supervisor, fn ->
@@ -132,6 +135,7 @@ defmodule Honu.PurgeRecoveryTest do
       end)
 
     assert_receive {:deleting, worker, claimed}, 2_000
+    restore.()
     {task, worker, claimed}
   end
 

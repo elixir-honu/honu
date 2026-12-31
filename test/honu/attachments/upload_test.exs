@@ -1,5 +1,6 @@
 defmodule Honu.Attachments.UploadTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
+  import HonuTest.StorageConfig
 
   import Ecto.Changeset
   import Honu.Changeset, only: [cast_attachment: 2, cast_attachment: 3, put_attachment: 4]
@@ -222,7 +223,7 @@ defmodule Honu.Attachments.UploadTest do
       Disk.put(blob, upload, opts)
     end
 
-    Honu.upload(changeset, storage: StagingStorage, storage_opts: [put: put])
+    with_storage(StagingStorage, [put: put], fn -> Honu.upload(changeset) end)
   end
 
   defp upload(filename) do

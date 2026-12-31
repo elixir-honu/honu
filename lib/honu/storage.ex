@@ -1,5 +1,10 @@
 defmodule Honu.Storage do
   @moduledoc """
+  Configure one flat `:storage` adapter for the service named "default",
+  or provide `:default_service` and a `:services` keyword list. Each entry
+  contains an `:adapter`, its settings and an optional `:web_adapter`.
+  See [named services](installation.md#named-services) for an example.
+
   Storage adapters create a key once. A collision never grants permission to
   replace or delete the existing object.
 
@@ -15,6 +20,7 @@ defmodule Honu.Storage do
 
   alias Honu.Attachments.Blob
   alias Honu.Checksum
+  alias Honu.Storage.Service
   alias Honu.Upload
 
   @type option :: {atom(), any()}
@@ -41,6 +47,23 @@ defmodule Honu.Storage do
   @callback upload_status(Blob.t(), Ecto.UUID.t(), [option]) :: upload_status()
 
   @optional_callbacks upload_status: 3
+
+  @doc """
+  Checks the configured services and every service name in this database
+  scope. Returns `:ok` or a list of configuration errors. This check is
+  read-only. Verify access to each physical destination separately.
+  """
+  @spec validate_services(module(), keyword()) :: :ok | {:error, [Honu.service_error()]}
+  def validate_services(repo, opts \\ []) do
+    import Ecto.Query, only: [from: 2]
+    opts = Keyword.validate!(opts, [:prefix])
+    Honu.Migration.ensure_current!(repo, opts[:prefix])
+    registry = Service.registry()
+    stored = repo.all(from(b in Blob, select: b.service_name, distinct: true), opts)
+    names = Enum.uniq([registry.default | Map.keys(registry.entries)] ++ stored)
+    errors = for name <- names, {:error, error} <- [Service.fetch(registry, name)], do: error
+    if errors == [], do: :ok, else: {:error, errors}
+  end
 
   @doc false
   def timeout!(opts) do
@@ -80,12 +103,9 @@ defmodule Honu.Storage do
         fun.()
 
       ms ->
-        task = Task.async(fun)
-
-        case Task.yield(task, ms) || Task.shutdown(task, :brutal_kill) do
+        case Honu.Storage.Worker.run(fun, ms) do
           {:ok, result} -> result
-          {:exit, _} -> {:error, :interrupted}
-          nil -> {:error, :timeout}
+          {:error, _} = error -> error
         end
     end
   end

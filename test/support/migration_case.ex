@@ -49,6 +49,11 @@ defmodule HonuTest.MigrationCase do
     Migration.migrated_version(Repo, prefix: prefix, table: table)
   end
 
+  def upgrade_from_v3(context) do
+    assert :ok = migrate(context, 4, Honu.Migrations.Generator.upgrade_checksums())
+    assert :ok = migrate(context, 5, Honu.Migrations.Generator.upgrade_services("default"))
+  end
+
   def migrate(%{opts: opts}, version, change) do
     Migrator.up(Repo, version, compile_change(change), opts)
   end

@@ -6,6 +6,8 @@ defmodule Honu.Attachments.Blob do
   alias Honu.Attachments.BlobReservation
   alias Honu.Checksum
   alias Honu.Storage
+  alias Honu.Storage.Service
+  alias Honu.Storage.Worker
   alias Honu.Telemetry
   alias Honu.Upload
 
@@ -18,6 +20,7 @@ defmodule Honu.Attachments.Blob do
           attachment_type: String.t() | nil,
           expires_at: DateTime.t() | nil,
           key: String.t(),
+          service_name: String.t(),
           filename: String.t(),
           content_type: String.t() | nil,
           metadata: map() | nil,
@@ -32,6 +35,7 @@ defmodule Honu.Attachments.Blob do
   @foreign_key_type :binary_id
   schema "honu_blobs" do
     field :key, :string
+    field :service_name, :string, writable: :insert
     field :filename, :string
     field :content_type, :string
     field :metadata, :map
@@ -77,11 +81,20 @@ defmodule Honu.Attachments.Blob do
 
   @doc false
   def upload(source, opts \\ []) do
+    registry = Service.registry()
+    name = Keyword.get(opts, :service, registry.default)
+
+    with {:ok, service} <- Service.for_upload(registry, name) do
+      upload(source, Keyword.delete(opts, :service), service)
+    end
+  end
+
+  @doc false
+  def upload(source, opts, %Service{} = service) do
     opts =
       Keyword.validate!(opts, [
         :repo,
         :prefix,
-        :storage,
         :checksum_algorithm,
         storage_opts: [],
         upload_lease_seconds: 900,
@@ -89,54 +102,48 @@ defmodule Honu.Attachments.Blob do
       ])
 
     repo = Storage.config!(:repo, opts)
-    storage = Storage.config!(:storage, opts)
+    storage = service.adapter
 
     if repo.in_transaction?() do
       raise ArgumentError,
             "stage new uploads with Honu.upload/1 or Honu.upload_blob/2 before opening the transaction"
     end
 
-    storage_opts = storage_opts!(opts)
+    storage_opts = Keyword.merge(service.opts, Service.runtime_opts!(opts[:storage_opts]))
     lease = seconds!(opts, :upload_lease_seconds)
     ttl = seconds!(opts, :staged_ttl_seconds)
     algorithm = Checksum.algorithm!(opts)
 
     with {:ok, upload, attrs} <- prepare_upload(source, algorithm),
+         attrs = Map.put(attrs, :service_name, service.name),
          {:ok, blob} <- BlobReservation.reserve(repo, opts[:prefix], attrs, lease) do
       Telemetry.blob_span(:upload, blob, storage, fn ->
         storage_opts = Keyword.put(storage_opts, :operation_id, blob.operation_id)
+        write = fn -> Storage.call(:put, fn -> storage.put(blob, upload, storage_opts) end) end
+        renew = fn -> BlobReservation.renew(repo, blob, lease) end
 
-        task =
-          Task.async(fn ->
-            Storage.call(:put, fn -> storage.put(blob, upload, storage_opts) end)
-          end)
-
-        case await_upload(task, repo, blob, lease) do
-          {:ok, %__MODULE__{key: key}} when key == blob.key ->
+        case Worker.run(write, div(lease * 1000, 3), renew) do
+          {:ok, {:ok, %__MODULE__{key: key}}} when key == blob.key ->
             BlobReservation.complete(repo, blob, ttl)
 
-          {:error, {:storage, :put, :already_exists}} = error ->
+          {:ok, {:error, {:storage, :put, :already_exists}} = error} ->
             BlobReservation.abandon_collision(repo, blob)
             error
 
-          {:error, _} = error ->
+          {:ok, {:error, _} = error} ->
             error
+
+          {:error, :lease_lost} = error ->
+            error
+
+          {:error, reason} ->
+            {:error, {:storage, :put, reason}}
 
           _ ->
             {:error, {:storage, :put, :invalid_response}}
         end
       end)
     end
-  end
-
-  defp storage_opts!(opts) do
-    storage_opts = Keyword.fetch!(opts, :storage_opts)
-
-    unless Keyword.keyword?(storage_opts),
-      do: raise(ArgumentError, "expected :storage_opts to be a keyword list")
-
-    Storage.timeout!(storage_opts)
-    storage_opts
   end
 
   defp seconds!(opts, key) do
@@ -161,56 +168,30 @@ defmodule Honu.Attachments.Blob do
     _ in [ArgumentError, Protocol.UndefinedError] -> {:error, {:source, :invalid}}
   end
 
-  defp await_upload(task, repo, blob, lease) do
-    case Task.yield(task, div(lease * 1000, 3)) do
-      {:ok, result} ->
-        result
-
-      {:exit, _} ->
-        {:error, {:storage, :put, :interrupted}}
-
-      nil ->
-        case renew_or_stop(task, repo, blob, lease) do
-          :ok -> await_upload(task, repo, blob, lease)
-          result -> result
-        end
-    end
-  end
-
-  defp renew_or_stop(task, repo, blob, lease) do
-    case BlobReservation.renew(repo, blob, lease) do
-      :ok ->
-        :ok
-
-      {:error, _} = error ->
-        case Task.shutdown(task, :brutal_kill) do
-          {:ok, result} -> result
-          _ -> error
-        end
-    end
-  rescue
-    error ->
-      Task.shutdown(task, :brutal_kill)
-      reraise error, __STACKTRACE__
-  end
-
   @doc false
   def read(%__MODULE__{} = blob, opts \\ []) do
     opts =
       Keyword.validate!(opts, [
         :repo,
-        :storage,
         prefix: Ecto.get_meta(blob, :prefix),
         storage_opts: []
       ])
 
     repo = Storage.config!(:repo, opts)
-    storage = Storage.config!(:storage, opts)
-    storage_opts = storage_opts!(opts)
+    runtime = Service.runtime_opts!(opts[:storage_opts])
 
     case BlobQuery.readable(repo, blob, opts[:prefix]) do
-      nil -> {:error, :not_found}
-      current -> Storage.call(:read, fn -> storage.read(current, storage_opts) end)
+      nil ->
+        {:error, :not_found}
+
+      current ->
+        with {:ok, service} <- Service.fetch(Service.registry(), current.service_name) do
+          opts = Keyword.merge(service.opts, runtime)
+
+          Telemetry.blob_span(:read, current, service.adapter, fn ->
+            Storage.call(:read, fn -> service.adapter.read(current, opts) end)
+          end)
+        end
     end
   end
 end

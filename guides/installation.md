@@ -40,7 +40,7 @@ file, it prints the changes to make by hand.
 ## Review the migration
 
 Check the attachment tables and add any application-specific columns and
-indexes. Run `mix ecto.migrate` to install Honu schema version 4.
+indexes. Run `mix ecto.migrate` to install Honu schema version 5.
 
 You can declare attachments later. The [user avatar guide](user_avatar.md)
 shows how to add a table with `Honu.Migration.add_table/2`. Use
@@ -80,6 +80,69 @@ if config_env() == :prod do
 end
 ```
 
+## Named services
+
+Flat configuration names the single service `"default"`. To use several
+destinations, replace the flat settings with a registry. Each service
+selects its adapter and physical location. Both S3 clients below implement
+`client/0` and may use different providers and credentials.
+
+```elixir
+config :honu, Honu.Storage,
+  repo: MyApp.Repo,
+  default_service: :local,
+  services: [
+    local: [adapter: Honu.Storage.Disk, root_dir: "/srv/honu"],
+    avatars: [
+      adapter: Honu.Storage.S3,
+      s3_bucket: "avatars",
+      s3_client: MyApp.ProviderA
+    ],
+    books: [
+      adapter: Honu.Storage.S3,
+      s3_bucket: "books",
+      s3_client: MyApp.ProviderB,
+      s3_root_dir: "pages"
+    ]
+  ]
+```
+
+Set a destination per field, even within the same schema.
+
+```elixir
+# In User
+has_one_attached :avatar, UserAttachment, service: :avatars
+has_many_attached :documents, UserAttachment, service: :local
+
+# In Book
+has_one_attached :cover, BookAttachment, service: :local
+has_many_attached :pages, BookAttachment, service: :books
+```
+
+For record-dependent placement, use a selector such as
+`service: &MyApp.Storage.avatar_service/1`. Define the selector in trusted
+application code and return a configured name.
+
+```elixir
+defmodule MyApp.Storage do
+  def avatar_service(%{region: :eu}), do: :avatars
+  def avatar_service(_user), do: :local
+end
+```
+
+Keep the service names available in every environment that runs uploads,
+downloads or Tide. Applications migrating from flat settings must keep
+a `default: [...]` entry pointing to the original location while any
+`"default"` rows remain. Remove flat location settings from merged
+configuration, including imported config files. Rotate credentials in
+place. Give a new bucket, endpoint, root or path prefix a new name.
+A missing object counts as a successful delete, so changing a name
+can strand the original bytes. See [placement rules](attachments.md#choosing-a-service).
+
+Use `Honu.Storage.validate_services(MyApp.Repo)` to check all configured
+and stored names. This does not contact storage. Verify provider access
+and the mapping to real objects separately.
+
 ## Checksum algorithms
 
 Disk and S3 use SHA-256 by default. Choose `:checksum_algorithm` in
@@ -105,12 +168,14 @@ needed to read your files.
 
 To serve attachments, configure `HonuWeb.Storage` in each environment
 that issues links. Use a persistent signing secret and the same repository
-as the storage adapter. For S3, use `HonuWeb.Storage.S3`.
+as the storage adapter. Honu infers the Disk or S3 web adapter from each
+service. A custom service can specify a `:web_adapter` implementing
+`c:HonuWeb.Storage.url/3`. It receives service options and the enforced
+`:disposition` and must apply the download policy at its destination.
 
 ```elixir
 config :honu, HonuWeb.Storage,
   repo: MyApp.Repo,
-  storage: HonuWeb.Storage.Disk,
   secret_key_base: System.fetch_env!("HONU_SECRET_KEY_BASE"),
   service_urls_expire_in: 300
 ```
@@ -125,13 +190,44 @@ scope "/honu" do
 end
 ```
 
-Anyone with a link from `HonuWeb.StorageHelpers.blob_url/2` can read the
+For a custom mount, set `namespace: "files"` and forward under `/files`.
+For a tenant schema, assign the authorized database prefix before forwarding
+on **both** routes, for example `Plug.Conn.assign(conn, :honu_prefix, tenant.prefix)`.
+Resolve the tenant from authenticated application state. Never trust a
+request parameter for this value. Both links bind the prefix, blob ID and
+key. The default scope is `nil`. Legacy key-only links work only in that scope.
+Use a separate signing secret per application and database and a stable
+default search path. Do not switch tenants through an unscoped search path.
+
+Authorize the viewer before issuing a link. Anyone with a link from `HonuWeb.StorageHelpers.blob_url/2` can read the
 file while it is attached. The link is permanent. The five-minute lifetime
 above applies to the download URL issued after the redirect.
 
 Honu checks the attachment on every redirect and Disk download. Both routes
 return 404 after detachment. An S3 URL already issued can work until it
 expires. Check the cache settings of any image proxy you use.
+
+### Download policy
+
+Honu permits inline display of PNG, JPEG, GIF and WebP. Narrow this set
+with `inline_content_types: ["image/png", "image/jpeg"]` in `HonuWeb.Storage`,
+or use `[]` to force downloads. Other content, including HTML, SVG and
+unknown types, downloads as `application/octet-stream`. To request a download
+even for an allowed image, call `HonuWeb.StorageHelpers.blob_url(conn, blob, "attachment")`.
+Honu signs the disposition and sends `X-Content-Type-Options: nosniff` on
+its own responses. Disk verifies the full file before sending it.
+
+Keep S3 buckets private. The SDK and signer use path-style requests.
+Presigned GETs include signed content type and disposition overrides, plus
+the session token for temporary credentials. Verify the provider honors
+these overrides. Configure `nosniff` at the provider or proxy for the
+final S3 response. The application cannot verify the bytes sent directly
+by S3. See [transfer memory](attachments.md#transfer-memory).
+
+Treat uploads as untrusted. Enforce size limits and a type allowlist and
+consider decoding and re-encoding images or scanning files before sharing
+them. While a checksum detects changes to bytes and a signature identifies a format, neither establishes that a file is safe. See the
+[OWASP File Upload Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html).
 
 Handle removal in an authenticated application route. Authorize the parent
 record and protect browser requests against CSRF. See

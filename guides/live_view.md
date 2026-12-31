@@ -98,7 +98,8 @@ finishes.
 
 ```elixir
 defp handle_progress(:pages, %{done?: true} = entry, socket) do
-  case HonuWeb.LiveView.consume_upload(socket, entry, &Honu.upload_blob/1) do
+  stage = &Honu.upload_blob(&1, service: :books)
+  case HonuWeb.LiveView.consume_upload(socket, entry, stage) do
     {:ok, blob} -> {:noreply, assign(socket, :pending_page, blob)}
     {:error, _reason} -> {:noreply, put_flash(socket, :error, "Could not upload the page.")}
   end
@@ -106,6 +107,13 @@ end
 
 defp handle_progress(:pages, _entry, socket), do: {:noreply, socket}
 ```
+
+Use the [named service](installation.md#named-services) configured for
+pages. Standalone staging has no parent field to inspect. Pass the
+authorized Ecto `:prefix` as well for a tenant schema. A later attachment
+keeps the staged service even if the field's selector changes. Check
+mandatory placement before attaching. Limit concurrent transfers according
+to the [memory cost](attachments.md#transfer-memory).
 
 This example stages one new page at a time. Keep the returned blob in
 the socket and [append it to the book](attachments.md#saving-staged-attachments)

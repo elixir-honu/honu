@@ -3,12 +3,12 @@ if Code.ensure_loaded?(Oban.Worker) do
     @moduledoc """
     Optional Oban worker. Schedule one job for all batches using the host's Oban
     configuration. The repo comes from `Honu.Storage`. Job arguments may specify
-    `batch_size`, `purge_lease_seconds` and `retention_seconds`.
+    `prefix`, `batch_size`, `purge_lease_seconds` and `retention_seconds`.
     """
 
     use Oban.Worker,
       max_attempts: 3,
-      unique: [period: :infinity, states: :incomplete, fields: [:worker]]
+      unique: [period: :infinity, states: :incomplete, fields: [:worker, :args], keys: [:prefix]]
 
     alias Honu.Storage
     alias Honu.Tide
@@ -17,6 +17,7 @@ if Code.ensure_loaded?(Oban.Worker) do
     def perform(%Oban.Job{args: args}) do
       opts =
         Enum.map(args, fn
+          {"prefix", prefix} when is_binary(prefix) -> {:prefix, prefix}
           {"purge_lease_seconds", seconds} -> {:purge_lease_seconds, seconds}
           {"batch_size", size} -> {:batch_size, size}
           {"retention_seconds", seconds} -> {:retention_seconds, seconds}

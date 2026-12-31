@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Honu.InstallTest do
       output = install(["--schema", "HonuTest.Profile"])
       [migration] = migrations()
       body = File.read!(migration)
-      assert body =~ "Honu.Migration.install(version: 4)"
+      assert body =~ "Honu.Migration.install(version: 5)"
       refute body =~ "add_table"
       assert output =~ "mix ecto.migrate"
       assert output =~ "Honu.Migration.add_table/2"
@@ -60,9 +60,9 @@ defmodule Mix.Tasks.Honu.InstallTest do
       args = ["-r", "HonuTest.Repo", "--schema", "HonuTest.User", "--migrations-path", "custom"]
       install(args)
 
-      [path] = Path.wildcard("custom/*_install_honu_v4.exs")
+      [path] = Path.wildcard("custom/*_install_honu_v5.exs")
       migration = File.read!(path)
-      assert migration =~ "HonuTest.Repo.Migrations.InstallHonuV4"
+      assert migration =~ "HonuTest.Repo.Migrations.InstallHonuV5"
       assert migration =~ "honu_user_attachments"
       refute migration =~ "honu_book_attachments"
       assert Config.Reader.read!("config/config.exs", env: :dev)[:shop][:page_size] == 10
@@ -196,7 +196,7 @@ defmodule Mix.Tasks.Honu.InstallTest do
     capture_io(fn -> Install.run(args) end)
   end
 
-  defp migrations, do: Path.wildcard("priv/repo/migrations/*_install_honu_v4.exs")
+  defp migrations, do: Path.wildcard("priv/repo/migrations/*_install_honu_v5.exs")
 
   defp files do
     for path <- Path.wildcard("**/*", match_dot: true), File.regular?(path), into: %{} do

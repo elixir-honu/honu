@@ -11,7 +11,7 @@ defmodule HonuTest.StagingStorage do
 
   @impl true
   def read(blob, opts) do
-    send(Keyword.fetch!(opts, :owner), {:read, blob})
+    if owner = opts[:owner], do: send(owner, {:read, blob})
     Disk.read(blob, opts)
   end
 

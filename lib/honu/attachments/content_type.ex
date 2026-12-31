@@ -36,7 +36,13 @@ defmodule Honu.Attachments.ContentType do
   defp signature(<<0xFF, 0xD8, 0xFF, _::binary>>), do: "image/jpeg"
   defp signature(<<"GIF87a", _::binary>>), do: "image/gif"
   defp signature(<<"GIF89a", _::binary>>), do: "image/gif"
-  defp signature(<<"RIFF", _::32, "WEBP">>), do: "image/webp"
+
+  defp signature(
+         <<"RIFF", size::little-32, "WEBP", tag::binary-size(4), chunk::little-32, _byte,
+           _::binary>>
+       )
+       when tag in ["VP8 ", "VP8L", "VP8X"] and chunk > 0 and size >= chunk + 12, do: "image/webp"
+
   defp signature(<<"%PDF-", _::binary>>), do: "application/pdf"
   defp signature(_), do: nil
 end

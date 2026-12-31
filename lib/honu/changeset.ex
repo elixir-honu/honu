@@ -22,6 +22,7 @@ defmodule Honu.Changeset do
   alias Honu.Attachments.Blob
   alias Honu.Attachments.BlobClaim
   alias Honu.Attachments.Params
+  alias Honu.Storage.Service
   alias Honu.Upload
 
   @doc """
@@ -88,19 +89,68 @@ defmodule Honu.Changeset do
   def upload(%Changeset{data: %schema{} = parent} = changeset, opts) do
     opts = Keyword.put_new(opts, :prefix, Ecto.get_meta(parent, :prefix))
 
-    Enum.reduce_while(schema.__honu__(:attachments), changeset, fn field, changeset ->
-      case get_change(changeset, field) do
-        nil -> {:cont, changeset}
-        children -> stage_children(changeset, field, children, opts)
-      end
-    end)
+    fields =
+      for field <- schema.__honu__(:attachments),
+          children = get_change(changeset, field),
+          Enum.any?(List.wrap(children), &pending?/1),
+          do: {field, children}
+
+    stage_batch(changeset, fields, opts)
   end
 
-  defp stage_children(parent, field, children, opts) do
+  defp stage_batch(changeset, [], _opts), do: changeset
+
+  defp stage_batch(changeset, fields, opts) do
+    registry = Service.registry()
+    {fallback, opts} = Keyword.pop(opts, :service, registry.default)
+    record = apply_changes(changeset)
+
+    # Report every unavailable field before reserving any keys.
+    {batch, checked} =
+      Enum.map_reduce(fields, changeset, fn {field, children}, parent ->
+        name = service_name(record, field, fallback)
+
+        case Service.for_upload(registry, name) do
+          {:ok, service} ->
+            {{field, children, service}, parent}
+
+          {:error, {reason, _}} ->
+            {nil,
+             add_error(parent, field, "storage service unavailable",
+               validation: :upload,
+               reason: reason
+             )}
+        end
+      end)
+
+    if checked.valid? do
+      Enum.reduce_while(batch, checked, fn {field, children, service}, parent ->
+        stage_children(parent, field, children, opts, service)
+      end)
+    else
+      checked
+    end
+  end
+
+  defp service_name(%schema{} = record, field, fallback) do
+    case schema.__honu__(:service, field) do
+      nil -> fallback
+      fun when is_function(fun, 1) -> fun.(record)
+      name -> name
+    end
+  end
+
+  defp pending?(%Changeset{action: action} = child) when action in [:insert, :update] do
+    match?(%Changeset{params: %{"upload" => %Upload{}}}, get_change(child, :blob))
+  end
+
+  defp pending?(_), do: false
+
+  defp stage_children(parent, field, children, opts, service) do
     {staged, failed?} =
       Enum.map_reduce(List.wrap(children), false, fn
         child, true -> {child, true}
-        child, false -> stage_child(child, opts)
+        child, false -> stage_child(child, opts, service)
       end)
 
     value = if is_list(children), do: staged, else: hd(staged)
@@ -113,7 +163,8 @@ defmodule Honu.Changeset do
     end
   end
 
-  defp stage_child(%Changeset{action: action} = child, opts) when action in [:insert, :update] do
+  defp stage_child(%Changeset{action: action} = child, opts, service)
+       when action in [:insert, :update] do
     case get_change(child, :blob) do
       %Changeset{params: %{"upload" => %Upload{} = upload}} = pending ->
         upload = %{
@@ -122,7 +173,7 @@ defmodule Honu.Changeset do
             metadata: get_field(pending, :metadata)
         }
 
-        case Blob.upload(upload, opts) do
+        case Blob.upload(upload, opts, service) do
           {:ok, blob} ->
             child = delete_change(child, :blob)
             data = %{child.data | blob: blob, blob_id: blob.id}
@@ -138,7 +189,7 @@ defmodule Honu.Changeset do
     end
   end
 
-  defp stage_child(child, _opts), do: {child, false}
+  defp stage_child(child, _opts, _service), do: {child, false}
 
   @doc false
   def build_attachment(record, field, %Blob{} = blob, attrs) do

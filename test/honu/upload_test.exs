@@ -112,13 +112,27 @@ defmodule Honu.UploadTest do
             {"image/jpeg", <<0xFF, 0xD8, 0xFF, 0xE0>>},
             {"image/gif", "GIF87a"},
             {"image/gif", "GIF89a"},
-            {"image/webp", <<"RIFF", 100::little-32, "WEBP">>},
+            {"image/webp", File.read!("test/support/images/elixir.webp")},
             {"application/pdf", "%PDF-1.6"}
           ] do
         File.write!(path, header)
         upload = Upload.new(path)
         assert upload.detected_content_type == type
         assert upload.content_type == type
+      end
+    end
+
+    @tag :tmp_dir
+    test "a RIFF header alone or a different chunk cannot pass WebP detection", %{tmp_dir: dir} do
+      path = Path.join(dir, "upload.webp")
+
+      for bytes <- [
+            <<"RIFF", 100::little-32, "WEBP">>,
+            <<"RIFF", 100::little-32, "WEBPJUNK", 5::little-32, "bytes">>,
+            <<"RIFF", 1::little-32, "WEBPVP8 ", 5::little-32, "bytes">>
+          ] do
+        File.write!(path, bytes)
+        assert Upload.new(path).detected_content_type == nil
       end
     end
 

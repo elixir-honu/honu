@@ -47,7 +47,7 @@ defmodule Honu.MigrationTest do
       assert body =~ ~s("photo" => :one)
       Repo.query!("CREATE TABLE #{context.prefix}.former_parents (id bigint PRIMARY KEY)")
       assert :ok = migrate(context, 1, body)
-      assert version(context.prefix, "honu_user_attachments") == 4
+      assert version(context.prefix, "honu_user_attachments") == 5
     end
 
     @tag :tmp_dir
@@ -174,7 +174,7 @@ defmodule Honu.MigrationTest do
       assert :ok = Migrator.up(Repo, 3, migration, opts)
       assert :ok = Migrator.up(Repo, 4, migration, opts)
       for table <- ["honu_blobs" | Map.keys(@tables)], do: assert(version(prefix, table) == 2)
-      assert version("public") == 4
+      assert version("public") == 5
 
       assert :ok = Migrator.down(Repo, 4, migration, opts)
       assert :ok = Migrator.down(Repo, 3, migration, opts)
@@ -346,17 +346,17 @@ defmodule Honu.MigrationTest do
       Repo.query!("CREATE TABLE #{prefix}.assets (id uuid PRIMARY KEY)")
       install = compile_change(Generator.install([User]))
       assert :ok = Migrator.up(Repo, 1, install, opts)
-      assert version(prefix) == 4
-      assert version(prefix, "honu_user_attachments") == 4
+      assert version(prefix) == 5
+      assert version(prefix, "honu_user_attachments") == 5
 
       add =
         compile_change("""
-        Honu.Migration.add_table("custom_assets", version: 4, parent: "assets", type: :binary_id,
+        Honu.Migration.add_table("custom_assets", version: 5, parent: "assets", type: :binary_id,
           updated_at: false, fields: %{"photo" => :one})
         """)
 
       assert :ok = Migrator.up(Repo, 2, add, opts)
-      assert version(prefix, "custom_assets") == 4
+      assert version(prefix, "custom_assets") == 5
 
       columns =
         Repo.query!(

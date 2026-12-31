@@ -20,6 +20,7 @@ defmodule HonuTest.ClaimingRepo do
   end
 
   defdelegate in_transaction?(), to: Repo
+  defdelegate query!(sql, params, opts), to: Repo
   defdelegate one!(query), to: Repo
   defdelegate update_all(query, updates), to: Repo
 end

@@ -21,6 +21,7 @@ defmodule Honu.BlobClaimTest do
     legacy(context)
     tables = Generator.tables([Book, User])
     assert :ok = migrate(context, 3, Generator.upgrade(tables))
+    upgrade_from_v3(context)
     :ok
   end
 
@@ -158,7 +159,7 @@ defmodule Honu.BlobClaimTest do
       book
       |> change()
       |> put_attachment(:pages, [%{id: page.id, page_number: 7}])
-      |> Honu.upload(storage: HonuTest.StagingStorage)
+      |> Honu.upload(service: :missing)
 
     assert {:ok, updated} = Repo.update(changeset)
     assert [saved] = updated.pages

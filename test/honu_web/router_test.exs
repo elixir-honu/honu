@@ -1,5 +1,5 @@
 defmodule HonuWeb.RouterTest do
-  use HonuTest.DataCase, async: true
+  use HonuTest.DataCase, async: false
 
   import HonuTest.SchemaFixtures
 
@@ -140,6 +140,100 @@ defmodule HonuWeb.RouterTest do
     assert_unavailable("/honu/storage/disk/#{data}--#{Storage.generate_digest(data)}/elixir.png")
   end
 
+  test "every stored algorithm is verified even when the default changes" do
+    old = Application.fetch_env!(:honu, Honu.Storage)
+    on_exit(fn -> Application.put_env(:honu, Honu.Storage, old) end)
+
+    for algorithm <- [:md5, :sha256, :sha512] do
+      {:ok, blob} =
+        Honu.upload_blob("test/support/images/elixir.png", checksum_algorithm: algorithm)
+
+      avatar = user_fixture(%{"avatar" => blob}).avatar
+      {_, url} = read_urls(avatar.blob)
+      default = if algorithm == :md5, do: :sha256, else: :md5
+      Application.put_env(:honu, Honu.Storage, Keyword.put(old, :checksum_algorithm, default))
+      path = Disk.path_for(blob.key)
+      original = File.read!(path)
+      assert request(:get, url).resp_body == original
+      File.write!(path, :binary.copy("X", blob.byte_size))
+      assert_unavailable(url)
+      File.write!(path, original)
+      Repo.update!(Ecto.Changeset.change(avatar.blob, checksum: "broken"))
+      assert_unavailable(url)
+      File.rm!(path)
+      assert_unavailable(url)
+    end
+  end
+
+  test "only approved images are inline and the query string cannot change the signed policy" do
+    for {type, requested, expected} <- [
+          {"image/png", "inline", "inline"},
+          {"image/jpeg", "attachment", "attachment"},
+          {"text/html", "inline", "attachment"},
+          {"image/svg+xml", "inline", "attachment"},
+          {nil, "inline", "attachment"}
+        ] do
+      blob = user_with_attachments_fixture().avatar.blob
+      blob = Repo.update!(Ecto.Changeset.change(blob, content_type: type))
+      url = StorageHelpers.blob_url(Plug.Test.conn(:get, "/"), blob, requested)
+      redirect = request(:get, url <> "?disposition=inline")
+      assert Plug.Conn.get_resp_header(redirect, "x-content-type-options") == ["nosniff"]
+      [location] = Plug.Conn.get_resp_header(redirect, "location")
+      download = request(:get, location <> "?disposition=inline&content_type=text/html")
+      assert download.status == 200
+      assert Plug.Conn.get_resp_header(download, "x-content-type-options") == ["nosniff"]
+      [header] = Plug.Conn.get_resp_header(download, "content-disposition")
+      assert String.starts_with?(header, expected <> ";")
+      mime = if type in ["image/png", "image/jpeg"], do: type, else: "application/octet-stream"
+      assert Plug.Conn.get_resp_header(download, "content-type") == [mime]
+    end
+  end
+
+  test "custom namespace, an optional stricter allowlist and safe UTF-8 filenames" do
+    old = Application.fetch_env!(:honu, Storage)
+    on_exit(fn -> Application.put_env(:honu, Storage, old) end)
+
+    Application.put_env(
+      :honu,
+      Storage,
+      Keyword.merge(old, namespace: "private/files", inline_content_types: [])
+    )
+
+    blob = user_with_attachments_fixture().avatar.blob
+    blob = Repo.update!(Ecto.Changeset.change(blob, filename: "Olá /\\a\"#?\r\n.png"))
+    {url, location} = read_urls(blob)
+
+    for link <- [url, location] do
+      assert URI.parse(link).path =~ "/private/files/storage/"
+      assert String.ends_with?(link, "/Ol%C3%A1%20a%22%23%3F.png")
+    end
+
+    response = request(:get, location)
+
+    assert Plug.Conn.get_resp_header(response, "content-disposition") ==
+             [
+               "attachment; filename=\"Ol_ a\\\"#?.png\"; filename*=UTF-8''Ol%C3%A1%20a%22%23%3F.png"
+             ]
+  end
+
+  test "legacy signed keys resolve only in the default scope" do
+    blob = user_with_attachments_fixture().avatar.blob
+    data = Storage.generate_data(blob.key, Storage.permanent_opts())
+    url = "/honu/storage/blobs/#{data}--#{Storage.generate_digest(data)}/photo.png"
+    assert request(:get, url).status == 302
+    assert request(:get, url, "untrusted").status == 404
+
+    data =
+      Storage.generate_data(%{
+        key: blob.key,
+        disposition: Storage.content_disposition_with(blob.filename)
+      })
+
+    disk = "/honu/storage/disk/#{data}--#{Storage.generate_digest(data)}/photo.png"
+    assert request(:get, disk).status == 200
+    assert request(:get, disk, "untrusted").status == 404
+  end
+
   defp read_urls(blob) do
     url = StorageHelpers.blob_url(Plug.Test.conn(:get, "/"), blob)
     redirect = request(:get, url)
@@ -155,8 +249,15 @@ defmodule HonuWeb.RouterTest do
     assert Plug.Conn.get_resp_header(response, "location") == []
   end
 
-  defp request(method, url) do
-    "/honu/" <> path = URI.parse(url).path
-    Plug.Test.conn(method, "/" <> path) |> Router.call(Router.init([]))
+  defp request(method, url, prefix \\ nil) do
+    path =
+      URI.parse(url)
+      |> URI.to_string()
+      |> String.split("/#{Storage.namespace()}/", parts: 2)
+      |> List.last()
+
+    Plug.Test.conn(method, "/" <> path)
+    |> Plug.Conn.assign(:honu_prefix, prefix)
+    |> Router.call(Router.init([]))
   end
 end

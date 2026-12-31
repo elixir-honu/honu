@@ -7,13 +7,14 @@ defmodule Honu.Attachments.BlobPurge do
   alias Honu.Attachments
   alias Honu.Attachments.Blob
   alias Honu.Storage
+  alias Honu.Storage.Service
   alias Honu.Telemetry
 
   def new!(opts) do
-    opts = Keyword.validate!(opts, [:repo, :storage, storage_opts: [], purge_lease_seconds: 300])
+    opts = Keyword.validate!(opts, [:repo, storage_opts: [], purge_lease_seconds: 300])
     repo = Storage.config!(:repo, opts)
-    storage = Storage.config!(:storage, opts)
-    storage_opts = opts[:storage_opts]
+    registry = Service.registry()
+    runtime = Service.runtime_opts!(opts[:storage_opts])
     lease = opts[:purge_lease_seconds]
 
     if repo.in_transaction?() do
@@ -25,25 +26,29 @@ defmodule Honu.Attachments.BlobPurge do
       raise ArgumentError, "purge_lease_seconds must be a positive integer"
     end
 
-    unless Keyword.keyword?(storage_opts) do
-      raise ArgumentError, "expected :storage_opts to be a keyword list"
-    end
+    %{repo: repo, registry: registry, runtime: runtime, lease: lease}
+  end
 
-    unless Code.ensure_loaded?(storage) and function_exported?(storage, :delete, 2) do
-      raise ArgumentError, "expected a storage adapter with delete/2"
-    end
+  def resolve(context, blob) do
+    case Service.fetch(context.registry, blob.service_name) do
+      {:ok, service} ->
+        opts = Keyword.merge(service.opts, context.runtime)
 
-    %{
-      repo: repo,
-      storage: storage,
-      storage_opts: Keyword.delete(storage_opts, :timeout),
-      timeout: min(Storage.timeout!(storage_opts), lease * 1000),
-      lease: lease
-    }
+        Map.merge(context, %{
+          storage: service.adapter,
+          storage_opts: Keyword.delete(opts, :timeout),
+          timeout: min(Storage.timeout!(opts), context.lease * 1000)
+        })
+
+      {:error, reason} ->
+        Map.merge(context, %{storage: :unavailable, service_error: reason})
+    end
   end
 
   def purge(attachment, opts) do
     context = new!(opts)
+
+    Honu.Migration.ensure_current!(context.repo, Ecto.get_meta(attachment, :prefix))
 
     with {:ok, {removed, blob}} <-
            context.repo.transact(fn -> detach_and_claim(context, attachment) end),
@@ -69,6 +74,7 @@ defmodule Honu.Attachments.BlobPurge do
   def purge_blob(%Blob{id: id, key: key} = blob, opts) when is_binary(id) and is_binary(key) do
     {prefix, opts} = Keyword.pop(opts, :prefix, Ecto.get_meta(blob, :prefix))
     context = new!(opts)
+    Honu.Migration.ensure_current!(context.repo, prefix)
 
     query =
       from b in Blob,
@@ -87,7 +93,7 @@ defmodule Honu.Attachments.BlobPurge do
   def purge_blob(_, _), do: raise(ArgumentError, "expected a persisted Honu blob")
 
   defp finish(context, blob) do
-    case delete(context, blob) do
+    case delete(resolve(context, blob), blob) do
       :ok -> :ok
       {:error, reason} -> {:error, {:purge_pending, blob.id, reason}}
     end
@@ -113,7 +119,9 @@ defmodule Honu.Attachments.BlobPurge do
   defp matching(blob) do
     from b in Blob,
       prefix: ^Ecto.get_meta(blob, :prefix),
-      where: b.id == ^blob.id and b.key == ^blob.key and b.status == ^blob.status
+      where:
+        b.id == ^blob.id and b.key == ^blob.key and b.status == ^blob.status and
+          b.service_name == ^blob.service_name
   end
 
   defp claim(context, query) do
@@ -175,6 +183,8 @@ defmodule Honu.Attachments.BlobPurge do
     repo.update_all(query, [])
   end
 
+  def upload_status(%{service_error: reason}, _), do: {:error, reason}
+
   def upload_status(context, blob) do
     if function_exported?(context.storage, :upload_status, 3) do
       call(context, :upload_status, fn ->
@@ -184,6 +194,8 @@ defmodule Honu.Attachments.BlobPurge do
       {:error, {:storage, :upload_status, :unsupported}}
     end
   end
+
+  defp call(%{service_error: reason}, _, _), do: {:error, reason}
 
   defp call(context, action, fun) do
     case Storage.run([timeout: context.timeout], fn -> Storage.call(action, fun) end) do

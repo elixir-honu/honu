@@ -18,10 +18,12 @@ defmodule Honu.MixProject do
       name: "Honu",
       docs: [
         main: "readme",
+        assets: %{"guides/assets" => "assets"},
         source_ref: "v#{@version}",
         extras: [
           "README.md",
           "guides/installation.md",
+          "guides/architecture.md",
           "guides/user_avatar.md",
           "guides/live_view.md",
           "guides/attachments.md",
@@ -69,7 +71,8 @@ defmodule Honu.MixProject do
 
   defp package do
     [
-      files: ~w(lib guides/*.md .formatter.exs mix.exs README.md LICENSE* CHANGELOG*),
+      files:
+        ~w(lib guides/*.md guides/assets .formatter.exs mix.exs README.md LICENSE* CHANGELOG*),
       licenses: ["MIT"],
       links: %{"GitHub" => @source_url}
     ]

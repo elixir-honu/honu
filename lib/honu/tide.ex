@@ -27,7 +27,7 @@ defmodule Honu.Tide do
 
   Use `:retention_seconds` (default 0) or an explicit UTC `DateTime` for `:older_than`.
   The `:batch_size` defaults to 100. Accepts `:prefix`, `:purge_lease_seconds`,
-  `:storage` and `:storage_opts` as in `Honu.purge_blob/2`.
+  and `:storage_opts` (timeout only) as in `Honu.purge_blob/2`.
   """
   @spec run(module(), keyword()) :: result()
   def run(repo, opts \\ []) do
@@ -41,10 +41,14 @@ defmodule Honu.Tide do
 
     cutoff = cutoff(retention)
     context = BlobPurge.new!([{:repo, repo} | opts])
-    Telemetry.tide_span(context.storage, fn -> run_pass(context, prefix, size, cutoff) end)
+
+    Telemetry.tide_span(Honu.Storage.Service.pass_adapter(context.registry), fn ->
+      run_pass(context, prefix, size, cutoff)
+    end)
   end
 
   defp run_pass(%{repo: repo} = context, prefix, size, cutoff) do
+    Honu.Migration.ensure_current!(repo, prefix)
     base = from b in Blob, prefix: ^prefix, order_by: b.id, limit: ^size
     now = now(repo)
 
@@ -98,7 +102,7 @@ defmodule Honu.Tide do
     end)
     |> Stream.concat()
     |> Enum.reduce(result, fn blob, result ->
-      case process(context, blob) do
+      case process(BlobPurge.resolve(context, blob), blob) do
         :skipped ->
           result
 
@@ -126,6 +130,9 @@ defmodule Honu.Tide do
         :skipped
 
       {:error, {:storage, :upload_status, reason}} ->
+        unresolved(context, blob, reason)
+
+      {:error, reason} ->
         unresolved(context, blob, reason)
 
       status ->

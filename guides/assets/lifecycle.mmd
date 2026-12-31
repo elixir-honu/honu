@@ -1,0 +1,50 @@
+---
+config:
+  layout: dagre
+  flowchart:
+    curve: stepAfter
+  htmlLabels: false
+  theme: base
+  look: classic
+  themeVariables:
+    primaryColor: "#e7edfc"
+    lineColor: "#475569"
+  themeCSS: |
+    text { font-family: Arial, Helvetica, sans-serif; }
+    .node rect.basic { x: -52px; width: 104px; }
+    .node text tspan { font-weight: 600; }
+    .transition { stroke-width: 1.5px; stroke-linejoin: miter; }
+    .edgeLabel .label rect { fill: #fff; opacity: 1; }
+    .edgeLabel .label text { fill: #334155; }
+    /* Keep the purge labels beside their arrows. IDs follow transition order. */
+    .edgeLabel .label[data-id="edge5"] { transform-box: fill-box; transform: translate(-20%, -50%); }
+    .edgeLabel .label[data-id="edge8"] { transform-box: fill-box; transform: translate(20%, -50%); }
+  state:
+    minNodeWidth: 0
+    nodeSpacing: 80
+    rankSpacing: 80
+    useMaxWidth: false
+---
+%% Regenerate from the project root with Mermaid CLI 12.2.0
+%% elixir scripts/render_lifecycle.exs
+stateDiagram-v2
+    accTitle: Honu blob lifecycle
+    accDescr: A verified upload can be attached. After detachment or expiry, Honu deletes the file from its recorded service and removes the blob row. A rejected delete returns the blob to the deleted state for retry.
+
+    [*] --> uploading : Reserve key
+    uploading --> staged : Upload verified
+    staged --> deleted : Staging expires
+    staged --> attached : Save commits
+    attached --> deleted : Detach
+    deleted --> purging : Claim purge lease
+    purging --> [*] : File removed or absent
+
+    uploading --> deleted : Abandoned<br/>upload confirmed
+    purging --> deleted : Delete rejected
+
+    classDef pending fill:#fff3d6,stroke:#ab7023,color:#6e4412
+    classDef available fill:#def5ee,stroke:#21816e,color:#0a5445
+    classDef cleanup fill:#e7edfc,stroke:#5876ac,color:#1a3e79
+    class uploading pending
+    class staged,attached available
+    class deleted,purging cleanup
